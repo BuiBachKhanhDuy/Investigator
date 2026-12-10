@@ -16,6 +16,7 @@ import os
 import re
 import time
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
@@ -105,15 +106,15 @@ def parse_ts(value: str) -> datetime:
 def prepare(rows: list[dict]) -> list[dict]:
     """Drop webhook replays (latest attempt wins), then merge chat fragments. Returns chronological events."""
     latest = {}
-    for r in sorted(rows, key=lambda r: r["delivery_attempt"]):
+    for r in sorted(rows, key=lambda r: r.get("delivery_attempt", 1)):
         latest[(r["project_code"], r["source_channel"], r["external_event_id"])] = r
     events, last_chat = [], {}
     for r in sorted(latest.values(), key=lambda r: parse_ts(r["occurred_at"])):
         if r["source_channel"] != "CHAT":
-            events.append(dict(r))
+            events.append({**r, "source_raw": r.get("source_raw") or {}})
             continue
-        src = r["source_raw"]
-        key = (r["project_code"], src["channel"], src.get("thread_ts"))
+        src = r.get("source_raw") or {}
+        key = (r["project_code"], src.get("channel"), src.get("thread_ts"))
         head, last_at, handle = last_chat.get(key, (None, None, None))
         at = parse_ts(r["occurred_at"])
         # consecutive in the channel: another speaker in between ends the fragment group
@@ -151,11 +152,17 @@ def thread_ref(e: dict) -> str | None:
     return src.get(key[e["source_channel"]])
 
 
-def call_model(system: str, user: str, schema):
+def call_model(system: str, user: str, schema, refs: set | None = None):
+    """Cached model call. refs: every one must be answered, else nothing is cached."""
     cache = ROOT / ".extract_cache" / (hashlib.sha256(f"{MODEL}\0{system}\0{user}".encode()).hexdigest() + ".json")
     answer = TypeAdapter(schema)
+    def missing(result):
+        return sorted(refs - {o.ref for o in result}) if refs else []
+
     if cache.exists():
-        return answer.validate_json(cache.read_text(encoding="utf-8"))
+        result = answer.validate_json(cache.read_text(encoding="utf-8"))
+        if not missing(result):  # an incomplete file is asked again and overwritten
+            return result
     if MODEL.startswith("gemini"):
         from google import genai
         from google.genai import errors
@@ -178,6 +185,8 @@ def call_model(system: str, user: str, schema):
         resp.raise_for_status()
         text = resp.json()["message"]["content"]
     result = answer.validate_json(text)
+    if missing(result):
+        raise SystemExit(f"model skipped {missing(result)}; nothing written or cached. Rerun to ask again.")
     cache.parent.mkdir(exist_ok=True)
     cache.write_text(text, encoding="utf-8")
     return result
@@ -188,7 +197,7 @@ def extract(events: list[dict], projects: dict) -> None:
     for code, (_, name, client) in projects.items():
         mine = [e for e in events if e["project_code"] == code]
         for i, e in enumerate(mine, 1):
-            e["ref"] = f"E{i:03d}"
+            e["n"], e["ref"] = i, f"E{i:03d}"
             body = " ".join(strip_quotes(e["raw_content"]).split())
             e["line"] = (f"{e['ref']} | {e['occurred_at'][:16]} | {e['source_channel']} | {e['actor_handle']} | "
                          f"{body[:220]}")
@@ -197,25 +206,21 @@ def extract(events: list[dict], projects: dict) -> None:
             for start in range(0, len(todo), BATCH):
                 batch = todo[start:start + BATCH]
                 refs = {e["ref"] for e in batch}
-                history = [e["line"] for e in mine if e["ref"] < batch[-1]["ref"] and e["ref"] not in refs]
+                history = [e["line"] for e in mine if e["n"] < batch[-1]["n"] and e["ref"] not in refs]
                 items = "\n\n".join(f"### {e['ref']} | {e['occurred_at']} | {e['actor_handle']}\n{extractor_text(e)}"
                                     for e in batch)
                 user = (f"Project: {name}. Client: {client}.\n\nHISTORY\n" + "\n".join(history)
                         + f"\n\nITEMS\n{items}")
                 print(f"{code} {channel} {start + len(batch)}/{len(todo)}")
                 got = {o.ref: o for o in call_model(BASE_PROMPT + "\n\n" + CHANNEL_PROMPT[channel], user,
-                                                     list[ExtractedEvent])}
-                missing = refs - got.keys()
-                if missing:
-                    raise SystemExit(f"model skipped {sorted(missing)} in {code} {channel}; nothing written. "
-                                     "Delete .extract_cache and rerun.")
+                                                     list[ExtractedEvent], refs)}
                 for e in batch:
                     e["out"] = got[e["ref"]]
         by_ref = {e["ref"]: e for e in mine}
         for e in mine:
             parent = by_ref.get(e["out"].parent_external_event_id)
             ok = parent and parent is not e and parse_ts(parent["occurred_at"]) <= parse_ts(e["occurred_at"])
-            e["parent"] = parent if ok and parent["ref"] < e["ref"] else None
+            e["parent"] = parent if ok and parent["n"] < e["n"] else None
 
 def due_date(value: str | None, occurred_at: str) -> datetime | None:
     if not value:
@@ -234,35 +239,39 @@ def uid(*parts: str) -> uuid.UUID:  # same scheme as seed_v2.py, so both loaders
     return uuid.uuid5(uuid.NAMESPACE_URL, "investigator:" + "|".join(parts))
 
 
+def event_key(e: dict) -> str:
+    """fixture_id when the dataset gives one; live messages use their natural key."""
+    return e.get("fixture_id") or "|".join((e["project_code"], e["source_channel"], e["external_event_id"]))
+
+
 def persist(conn, events: list[dict], projects: dict, actors: dict, reset: bool) -> None:
     if reset:
         ids = [p[0] for p in projects.values()]
         conn.execute("DELETE FROM commitments WHERE project_id = ANY(%s)", (ids,))
         conn.execute("DELETE FROM events WHERE project_id = ANY(%s)", (ids,))
     commitments = 0
-    for e in events:  # chronological, so a parent is always written before its child
+    for e in events:
         out, project_id = e["out"], projects[e["project_code"]][0]
         noise = out.event_type == "CHATTER"
         tags = [] if noise else sorted({t for t in (re.sub(r"[^a-z0-9]+", "_", x.lower()).strip("_")
                                                     for x in out.tags) if t})
         actor_id = actors.get((e["source_channel"], e["actor_handle"]))
-        payload = {"source_raw": e["source_raw"], "fixture_id": e["fixture_id"], "extraction_meta": {
+        payload = {"source_raw": e["source_raw"], **({"fixture_id": e["fixture_id"]} if e.get("fixture_id") else {}), "extraction_meta": {
             "extractor_model": MODEL, "prompt_version": f"{e['source_channel'].lower()}_{PROMPT_VERSION}",
             "confidence_score": min(max(out.confidence_score, 0.0), 1.0),
             "extracted_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}}
         e["id"] = conn.execute(
             "INSERT INTO events (id, project_id, actor_id, source_channel, external_event_id, event_type, is_noise, "
-            "occurred_at, thread_ref, parent_event_id, tags, summary, raw_content, raw_payload) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+            "occurred_at, thread_ref, tags, summary, raw_content, raw_payload) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
             "ON CONFLICT (project_id, source_channel, external_event_id) DO UPDATE SET "
             "event_type = EXCLUDED.event_type, is_noise = EXCLUDED.is_noise, tags = EXCLUDED.tags, "
             "summary = EXCLUDED.summary, raw_payload = EXCLUDED.raw_payload, actor_id = EXCLUDED.actor_id, "
-            "parent_event_id = EXCLUDED.parent_event_id, "
-            "embedding = CASE WHEN (events.event_type, events.summary, events.tags, events.parent_event_id) "
-            "IS NOT DISTINCT FROM (EXCLUDED.event_type, EXCLUDED.summary, EXCLUDED.tags, EXCLUDED.parent_event_id) "
+            "embedding = CASE WHEN (events.event_type, events.summary, events.tags) "
+            "IS NOT DISTINCT FROM (EXCLUDED.event_type, EXCLUDED.summary, EXCLUDED.tags) "
             "THEN events.embedding END RETURNING id",
-            (uid("event", e["fixture_id"]), project_id, actor_id, e["source_channel"], e["external_event_id"],
-             out.event_type, noise, e["occurred_at"], thread_ref(e), e["parent"]["id"] if e["parent"] else None,
+            (uid("event", event_key(e)), project_id, actor_id, e["source_channel"], e["external_event_id"],
+             out.event_type, noise, e["occurred_at"], thread_ref(e),
              tags, out.summary, e["raw_content"], Jsonb(payload))).fetchone()[0]
         if out.event_type == "PROMISE":
             commitments += 1
@@ -270,7 +279,7 @@ def persist(conn, events: list[dict], projects: dict, actors: dict, reset: bool)
                 "INSERT INTO commitments (id, project_id, source_event_id, promised_by, description, due_date, status) "
                 "VALUES (%s,%s,%s,%s,%s,%s,'PENDING') ON CONFLICT (id) DO UPDATE SET "
                 "description = EXCLUDED.description, due_date = EXCLUDED.due_date",
-                (uid("commitment", e["fixture_id"]), project_id, e["id"], actor_id,
+                (uid("commitment", event_key(e)), project_id, e["id"], actor_id,
                  out.commitment_description or out.summary, due_date(out.due_date, e["occurred_at"])))
         else:  # reclassified on a re-run
             conn.execute("DELETE FROM commitments WHERE source_event_id = %s", (e["id"],))
@@ -317,15 +326,14 @@ def guard(result: ProjectPass2Result, times: list[datetime], commitments: list[t
     return parents, resolved
 
 
-def link_project(conn, code: str, project_id) -> None:
-    """Pass 2: one call per project for cross-channel parents and commitment statuses."""
+def link_project(conn, code: str, project_id, pass1: dict) -> None:
+    """Pass 2: one call per project for cross-channel parents and commitment statuses.
+    pass1: {event id: Pass 1 parent id or None} for the events of this run. The only writer of parent_event_id."""
     events = conn.execute(
         "SELECT e.id, e.occurred_at, e.source_channel, e.event_type, e.thread_ref, e.summary, e.parent_event_id, "
         "a.full_name, a.role, e.raw_content FROM events e LEFT JOIN actors a ON a.id = e.actor_id "
         "WHERE e.project_id = %s AND NOT e.is_noise ORDER BY e.occurred_at, e.external_event_id",
         (project_id,)).fetchall()
-    if not events:
-        return
     index = {e[0]: i for i, e in enumerate(events)}
     commitments = conn.execute(
         "SELECT id, source_event_id, due_date, description FROM commitments WHERE project_id = %s "
@@ -340,13 +348,18 @@ def link_project(conn, code: str, project_id) -> None:
             f"[C{j}] | source=[E{index[src]}] | due={due.astimezone(utc).date() if due else None} | {text}"
             for j, (_, src, due, text) in enumerate(commitments))
         + f"\n\nReference date: {REFERENCE_DATE}")
-    result = call_model(PASS2_PROMPT, user, ProjectPass2Result)
-    known = {i: index[e[6]] for i, e in enumerate(events) if e[6] in index}  # a noise parent is not kept
+    result = (call_model(PASS2_PROMPT, user, ProjectPass2Result) if events
+              else ProjectPass2Result(parent_links=[], commitment_resolutions=[]))
+    # events outside this run (--limit) keep their stored link
+    first = {e[0]: pass1.get(e[0], e[6]) for e in events}
+    known = {i: index[first[e[0]]] for i, e in enumerate(events) if first[e[0]] in index}  # a noise parent is not kept
     parents, resolved = guard(result, [e[1] for e in events], [(index[c[1]], c[2]) for c in commitments], known)
-    for i, e in enumerate(events):
-        parent = events[parents[i]][0] if i in parents else None
-        if parent != e[6]:  # the parent summary is part of the embedded text
-            conn.execute("UPDATE events SET parent_event_id = %s, embedding = NULL WHERE id = %s", (parent, e[0]))
+    final = {e[0]: events[parents[i]][0] if i in parents else None for i, e in enumerate(events)}
+    stored = dict(conn.execute("SELECT id, parent_event_id FROM events WHERE project_id = %s", (project_id,)).fetchall())
+    for event_id, parent in stored.items():
+        wanted = final[event_id] if event_id in final else pass1.get(event_id, parent)  # noise rows: Pass 1 link
+        if wanted != parent:  # the parent summary is part of the embedded text
+            conn.execute("UPDATE events SET parent_event_id = %s, embedding = NULL WHERE id = %s", (wanted, event_id))
     for j, c in enumerate(commitments):
         status, i = resolved.get(j, ("PENDING", None))
         conn.execute("UPDATE commitments SET status = %s, resolution_event_id = %s WHERE id = %s",
@@ -362,6 +375,9 @@ def main() -> None:
     ap.add_argument("--project")
     ap.add_argument("--reset", action="store_true")
     args = ap.parse_args()
+    if args.reset and args.limit not in (None, 0):
+        ap.error("--reset deletes every stored event of the selected projects, so it cannot be combined with "
+                 "--limit (only --limit 0, to empty them before reloading the seed)")
 
     lines = (DATA / "raw_inputs" / "raw_inputs.jsonl").read_text(encoding="utf-8").splitlines()
     raw = [json.loads(line) for line in lines if line.strip()]
@@ -372,6 +388,9 @@ def main() -> None:
             "SELECT id, project_code, project_name, client_name FROM projects ORDER BY project_code")}
         actors = {(ch, handle): actor for ch, handle, actor in conn.execute(
             "SELECT channel, external_handle, actor_id FROM actor_identities")}
+    unknown = Counter(r["project_code"] for r in raw if r["project_code"] not in projects)
+    for code, count in sorted(unknown.items()):
+        print(f"WARNING unknown project_code {code}: {count} deliveries dropped")
     if args.project:
         if args.project not in projects:
             ap.error(f"unknown project {args.project}")
@@ -381,7 +400,7 @@ def main() -> None:
         if (e["source_channel"], e["actor_handle"]) not in actors:
             print(f"WARNING unknown handle {e['source_channel']} {e['actor_handle']}: actor_id = NULL")
 
-    extract(events, projects)  # all model calls happen before the write transaction
+    extract(events, projects)  # Pass 1 calls happen before the write transaction; Pass 2 calls run inside it
 
     if args.dry_run:
         for e in events:
@@ -392,8 +411,9 @@ def main() -> None:
         return
     with connect() as conn:  # one transaction: all or nothing
         persist(conn, events, projects, actors, args.reset)
+        pass1 = {e["id"]: e["parent"]["id"] if e["parent"] else None for e in events}
         for code, project in projects.items():
-            link_project(conn, code, project[0])
+            link_project(conn, code, project[0], pass1)
     print("next: python embed.py --all")
 
 
