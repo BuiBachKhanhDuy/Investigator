@@ -1,0 +1,75 @@
+"""Embed non-noise events that have no embedding yet (qwen3-embedding:4b, 2560 dims). --all re-embeds every one."""
+from __future__ import annotations
+
+import sys
+from datetime import timezone
+
+import requests
+
+from db import connect
+
+MODEL = "qwen3-embedding:4b"
+DIMS = 2560
+BATCH = 32
+OLLAMA_URL = "http://localhost:11434/api/embed"
+
+
+def event_text(title, at, actor, role, channel, event_type, tags, summary, parent_summary, raw) -> str:
+    """Format event metadata, summary, parent context, and raw content for embedding."""
+    follows = f" Follows: {parent_summary}" if parent_summary else ""
+    body = (
+        f"{at.astimezone(timezone.utc):%d %B %Y}. {actor} ({role}), {channel}, {event_type}. "
+        f"Topics: {', '.join(tags)}. {summary}{follows}\n{raw}"
+    )
+    return f"title: {title or 'none'} | text: {body}"
+
+
+def query(text: str) -> str:
+    return f"Instruct: Given an investigation query, retrieve relevant event logs and messages\nQuery: {text}"
+
+
+def embed(texts: list[str]) -> list[list[float]]:
+    resp = requests.post(
+        OLLAMA_URL,
+        json={"model": MODEL, "input": texts, "dimensions": DIMS, "keep_alive": -1},
+        timeout=300,
+    )
+    resp.raise_for_status()
+    vectors = resp.json()["embeddings"]
+    assert len(vectors) == len(texts), f"sent {len(texts)} texts, got {len(vectors)} vectors"
+    assert all(len(v) == DIMS for v in vectors), f"expected {DIMS} dims, got {len(vectors[0])}"
+    return vectors
+
+
+def to_pg(vector: list[float]) -> str:
+    return "[" + ",".join(map(str, vector)) + "]"
+
+
+def main() -> None:
+    sql = (
+        "SELECT e.id, coalesce(e.raw_payload->'source_raw'->>'subject', e.raw_payload->'source_raw'->>'title'), "
+        "e.occurred_at, a.full_name, a.role, e.source_channel, e.event_type, e.tags, e.summary, p.summary, "
+        "e.raw_content FROM events e "
+        "LEFT JOIN actors a ON a.id = e.actor_id "
+        "LEFT JOIN events p ON p.id = e.parent_event_id "
+        "WHERE NOT e.is_noise AND e.embedding IS NULL "
+        "ORDER BY e.occurred_at"
+    )
+    with connect() as conn:
+        if "--all" in sys.argv:
+            conn.execute("UPDATE events SET embedding = NULL WHERE embedding IS NOT NULL")
+        rows = conn.execute(sql).fetchall()
+        for start in range(0, len(rows), BATCH):
+            batch = rows[start:start + BATCH]
+            vectors = embed([event_text(*row[1:]) for row in batch])
+            conn.cursor().executemany(
+                "UPDATE events SET embedding = %s::vector WHERE id = %s",
+                [(to_pg(v), row[0]) for v, row in zip(vectors, batch)],
+            )
+            conn.commit()
+            print(f"embedded {start + len(batch)}/{len(rows)}")
+    print("done" if rows else "nothing to embed")
+
+
+if __name__ == "__main__":
+    main()

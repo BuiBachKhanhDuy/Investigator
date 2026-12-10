@@ -1,0 +1,20 @@
+[
+  {
+    "project_code": "INV-001",
+    "project_name": "Payment Reconciliation Dashboard",
+    "client_name": "Finora",
+    "status": "ESCALATED"
+  },
+  {
+    "project_code": "INV-002",
+    "project_name": "Payment Gateway Integration",
+    "client_name": "PayNova",
+    "status": "ESCALATED"
+  },
+  {
+    "project_code": "INV-003",
+    "project_name": "Enterprise CRM Migration",
+    "client_name": "Northstar",
+    "status": "ESCALATED"
+  }
+]

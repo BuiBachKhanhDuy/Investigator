@@ -1,0 +1,9 @@
+.env
+.extract_cache/
+__pycache__/
+*.pyc
+.pytest_cache/
+scratch/
+scratchpad/
+*.tmp
+*.log

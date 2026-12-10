@@ -1,0 +1,29 @@
+[
+  {
+    "project_code": "INV-001",
+    "reference_date": "2026-12-10",
+    "complaint_text": "Formal escalation. UAT was due on 4 December, a revised timeline was promised and never arrived, 9 December was missed, and we were told 'all green' on 1 December. We need a written explanation of what happened and a firm plan by end of day.",
+    "client_vocabulary_variants": [
+      "Our month-end close failed because your dashboard never arrived and nobody told us the date had moved.",
+      "The finance numbers still don't tie to the bank and we keep getting 'all green' updates with nothing to test."
+    ]
+  },
+  {
+    "project_code": "INV-002",
+    "reference_date": "2026-12-10",
+    "complaint_text": "I'm escalating. The 27 November demo didn't happen, two further commitments were missed, and we learned about the outage from our own QA. We need a written root cause and a recovery date.",
+    "client_vocabulary_variants": [
+      "Your payment checks don't work and the demo never happened. Why did we hear nothing?",
+      "We've waited three weeks for payment verification to work and keep being told it's coming."
+    ]
+  },
+  {
+    "project_code": "INV-003",
+    "reference_date": "2026-12-10",
+    "complaint_text": "Formal escalation. Mark left without leaving usable documentation and our migration is blocked. Did he delete the material? We need to know what happened, who is accountable, and a plan with dates.",
+    "client_vocabulary_variants": [
+      "Why does nobody on your team know how our CRM fields were set up after Mark left?",
+      "Our migration is stuck and we can't find out who is responsible for our CRM integration account."
+    ]
+  }
+]

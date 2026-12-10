@@ -1,0 +1,382 @@
+[
+  {
+    "actor_full_name": "Sarah Miller",
+    "channel": "EMAIL",
+    "external_handle": "sarah.miller@finora.example"
+  },
+  {
+    "actor_full_name": "Sarah Miller",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Sarah Miller"
+  },
+  {
+    "actor_full_name": "Tom Becker",
+    "channel": "EMAIL",
+    "external_handle": "tom.becker@finora.example"
+  },
+  {
+    "actor_full_name": "Tom Becker",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Tom Becker"
+  },
+  {
+    "actor_full_name": "Michael Le",
+    "channel": "EMAIL",
+    "external_handle": "michael.le@paynova.example"
+  },
+  {
+    "actor_full_name": "Michael Le",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Michael Le"
+  },
+  {
+    "actor_full_name": "Priya Shah",
+    "channel": "EMAIL",
+    "external_handle": "priya.shah@paynova.example"
+  },
+  {
+    "actor_full_name": "Priya Shah",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Priya Shah"
+  },
+  {
+    "actor_full_name": "Olivia Tran",
+    "channel": "EMAIL",
+    "external_handle": "olivia.tran@northstar.example"
+  },
+  {
+    "actor_full_name": "Olivia Tran",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Olivia Tran"
+  },
+  {
+    "actor_full_name": "Greg Hallman",
+    "channel": "EMAIL",
+    "external_handle": "greg.hallman@northstar.example"
+  },
+  {
+    "actor_full_name": "Greg Hallman",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Greg Hallman"
+  },
+  {
+    "actor_full_name": "Daniel Nguyen",
+    "channel": "EMAIL",
+    "external_handle": "daniel.nguyen@investigator.example"
+  },
+  {
+    "actor_full_name": "Daniel Nguyen",
+    "channel": "EMAIL",
+    "external_handle": "dnguyen@investigator.example"
+  },
+  {
+    "actor_full_name": "Daniel Nguyen",
+    "channel": "CHAT",
+    "external_handle": "@daniel.nguyen"
+  },
+  {
+    "actor_full_name": "Daniel Nguyen",
+    "channel": "TICKET",
+    "external_handle": "jira_1078"
+  },
+  {
+    "actor_full_name": "Daniel Nguyen",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Daniel Nguyen"
+  },
+  {
+    "actor_full_name": "David Pham",
+    "channel": "EMAIL",
+    "external_handle": "david.pham@investigator.example"
+  },
+  {
+    "actor_full_name": "David Pham",
+    "channel": "CHAT",
+    "external_handle": "@david.pham"
+  },
+  {
+    "actor_full_name": "David Pham",
+    "channel": "TICKET",
+    "external_handle": "jira_1091"
+  },
+  {
+    "actor_full_name": "David Pham",
+    "channel": "MEETING_NOTE",
+    "external_handle": "David Pham"
+  },
+  {
+    "actor_full_name": "Peter Nguyen",
+    "channel": "EMAIL",
+    "external_handle": "peter.nguyen@investigator.example"
+  },
+  {
+    "actor_full_name": "Peter Nguyen",
+    "channel": "CHAT",
+    "external_handle": "@peter.nguyen"
+  },
+  {
+    "actor_full_name": "Peter Nguyen",
+    "channel": "TICKET",
+    "external_handle": "jira_1104"
+  },
+  {
+    "actor_full_name": "Peter Nguyen",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Peter Nguyen"
+  },
+  {
+    "actor_full_name": "Linda Ho",
+    "channel": "EMAIL",
+    "external_handle": "linda.ho@investigator.example"
+  },
+  {
+    "actor_full_name": "Linda Ho",
+    "channel": "CHAT",
+    "external_handle": "@linda.ho"
+  },
+  {
+    "actor_full_name": "Linda Ho",
+    "channel": "TICKET",
+    "external_handle": "jira_1117"
+  },
+  {
+    "actor_full_name": "Linda Ho",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Linda Ho"
+  },
+  {
+    "actor_full_name": "Ryan Vo",
+    "channel": "EMAIL",
+    "external_handle": "ryan.vo@investigator.example"
+  },
+  {
+    "actor_full_name": "Ryan Vo",
+    "channel": "CHAT",
+    "external_handle": "@ryan.vo"
+  },
+  {
+    "actor_full_name": "Ryan Vo",
+    "channel": "TICKET",
+    "external_handle": "jira_1130"
+  },
+  {
+    "actor_full_name": "Ryan Vo",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Ryan Vo"
+  },
+  {
+    "actor_full_name": "Jason Le",
+    "channel": "EMAIL",
+    "external_handle": "jason.le@investigator.example"
+  },
+  {
+    "actor_full_name": "Jason Le",
+    "channel": "CHAT",
+    "external_handle": "@jason.le"
+  },
+  {
+    "actor_full_name": "Jason Le",
+    "channel": "TICKET",
+    "external_handle": "jira_1143"
+  },
+  {
+    "actor_full_name": "Jason Le",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Jason Le"
+  },
+  {
+    "actor_full_name": "Alex Tran",
+    "channel": "EMAIL",
+    "external_handle": "alex.tran@investigator.example"
+  },
+  {
+    "actor_full_name": "Alex Tran",
+    "channel": "CHAT",
+    "external_handle": "@alex.tran"
+  },
+  {
+    "actor_full_name": "Alex Tran",
+    "channel": "CHAT",
+    "external_handle": "@alex_dev"
+  },
+  {
+    "actor_full_name": "Alex Tran",
+    "channel": "TICKET",
+    "external_handle": "jira_1156"
+  },
+  {
+    "actor_full_name": "Alex Tran",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Alex Tran"
+  },
+  {
+    "actor_full_name": "Victor Lam",
+    "channel": "EMAIL",
+    "external_handle": "victor.lam@investigator.example"
+  },
+  {
+    "actor_full_name": "Victor Lam",
+    "channel": "CHAT",
+    "external_handle": "@victor.lam"
+  },
+  {
+    "actor_full_name": "Victor Lam",
+    "channel": "TICKET",
+    "external_handle": "jira_1169"
+  },
+  {
+    "actor_full_name": "Victor Lam",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Victor Lam"
+  },
+  {
+    "actor_full_name": "Kevin Nguyen",
+    "channel": "EMAIL",
+    "external_handle": "kevin.nguyen@investigator.example"
+  },
+  {
+    "actor_full_name": "Kevin Nguyen",
+    "channel": "CHAT",
+    "external_handle": "@kevin.nguyen"
+  },
+  {
+    "actor_full_name": "Kevin Nguyen",
+    "channel": "CHAT",
+    "external_handle": "@kevin_n"
+  },
+  {
+    "actor_full_name": "Kevin Nguyen",
+    "channel": "TICKET",
+    "external_handle": "jira_1182"
+  },
+  {
+    "actor_full_name": "Kevin Nguyen",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Kevin Nguyen"
+  },
+  {
+    "actor_full_name": "Sam Ortiz",
+    "channel": "EMAIL",
+    "external_handle": "sam.ortiz@investigator.example"
+  },
+  {
+    "actor_full_name": "Sam Ortiz",
+    "channel": "CHAT",
+    "external_handle": "@sam.ortiz"
+  },
+  {
+    "actor_full_name": "Sam Ortiz",
+    "channel": "TICKET",
+    "external_handle": "jira_1195"
+  },
+  {
+    "actor_full_name": "Sam Ortiz",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Sam Ortiz"
+  },
+  {
+    "actor_full_name": "Mark Pham",
+    "channel": "EMAIL",
+    "external_handle": "mark.pham@investigator.example"
+  },
+  {
+    "actor_full_name": "Mark Pham",
+    "channel": "EMAIL",
+    "external_handle": "mark.pham.dev@mailbox.example"
+  },
+  {
+    "actor_full_name": "Mark Pham",
+    "channel": "CHAT",
+    "external_handle": "@mark.pham"
+  },
+  {
+    "actor_full_name": "Mark Pham",
+    "channel": "TICKET",
+    "external_handle": "jira_1208"
+  },
+  {
+    "actor_full_name": "Mark Pham",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Mark Pham"
+  },
+  {
+    "actor_full_name": "Chris Dang",
+    "channel": "EMAIL",
+    "external_handle": "chris.dang@investigator.example"
+  },
+  {
+    "actor_full_name": "Chris Dang",
+    "channel": "CHAT",
+    "external_handle": "@chris.dang"
+  },
+  {
+    "actor_full_name": "Chris Dang",
+    "channel": "TICKET",
+    "external_handle": "jira_1221"
+  },
+  {
+    "actor_full_name": "Chris Dang",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Chris Dang"
+  },
+  {
+    "actor_full_name": "Emma Pham",
+    "channel": "EMAIL",
+    "external_handle": "emma.pham@investigator.example"
+  },
+  {
+    "actor_full_name": "Emma Pham",
+    "channel": "CHAT",
+    "external_handle": "@emma.pham"
+  },
+  {
+    "actor_full_name": "Emma Pham",
+    "channel": "TICKET",
+    "external_handle": "jira_1234"
+  },
+  {
+    "actor_full_name": "Emma Pham",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Emma Pham"
+  },
+  {
+    "actor_full_name": "Anna Vo",
+    "channel": "EMAIL",
+    "external_handle": "anna.vo@investigator.example"
+  },
+  {
+    "actor_full_name": "Anna Vo",
+    "channel": "CHAT",
+    "external_handle": "@anna.vo"
+  },
+  {
+    "actor_full_name": "Anna Vo",
+    "channel": "TICKET",
+    "external_handle": "jira_1247"
+  },
+  {
+    "actor_full_name": "Anna Vo",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Anna Vo"
+  },
+  {
+    "actor_full_name": "Hannah Bui",
+    "channel": "EMAIL",
+    "external_handle": "hannah.bui@investigator.example"
+  },
+  {
+    "actor_full_name": "Hannah Bui",
+    "channel": "CHAT",
+    "external_handle": "@hannah.bui"
+  },
+  {
+    "actor_full_name": "Hannah Bui",
+    "channel": "TICKET",
+    "external_handle": "jira_1260"
+  },
+  {
+    "actor_full_name": "Hannah Bui",
+    "channel": "MEETING_NOTE",
+    "external_handle": "Hannah Bui"
+  }
+]

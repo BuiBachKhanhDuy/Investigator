@@ -1,0 +1,132 @@
+[
+  {
+    "project_code": "INV-001",
+    "source_fixture_id": "C1-003",
+    "promised_by_full_name": "Daniel Nguyen",
+    "promised_to_full_name": "Sarah Miller",
+    "description": "Deliver the reconciliation module to the UAT environment by 4 December",
+    "due_date": "2026-12-04T16:59:00Z",
+    "status": "DELAYED",
+    "resolution_fixture_id": "C1-128"
+  },
+  {
+    "project_code": "INV-001",
+    "source_fixture_id": "C1-106",
+    "promised_by_full_name": "Daniel Nguyen",
+    "promised_to_full_name": "Sarah Miller",
+    "description": "Send a revised delivery timeline with impact assessment by 4 December",
+    "due_date": "2026-12-04T16:59:00Z",
+    "status": "BROKEN",
+    "resolution_fixture_id": "C1-148"
+  },
+  {
+    "project_code": "INV-001",
+    "source_fixture_id": "C1-128",
+    "promised_by_full_name": "Daniel Nguyen",
+    "promised_to_full_name": "Sarah Miller",
+    "description": "Complete the refunds aggregation change and QA and deliver the UAT build by 9 December",
+    "due_date": "2026-12-09T16:59:00Z",
+    "status": "DELAYED",
+    "resolution_fixture_id": "C1-145"
+  },
+  {
+    "project_code": "INV-001",
+    "source_fixture_id": "C1-145",
+    "promised_by_full_name": "Daniel Nguyen",
+    "promised_to_full_name": "Sarah Miller",
+    "description": "Deliver the UAT build by 11 December",
+    "due_date": "2026-12-11T16:59:00Z",
+    "status": "PENDING",
+    "resolution_fixture_id": null
+  },
+  {
+    "project_code": "INV-002",
+    "source_fixture_id": "C2-003",
+    "promised_by_full_name": "David Pham",
+    "promised_to_full_name": "Michael Le",
+    "description": "Demonstrate the payment verification flow end to end in staging by 27 November",
+    "due_date": "2026-11-27T16:59:00Z",
+    "status": "DELAYED",
+    "resolution_fixture_id": "C2-070"
+  },
+  {
+    "project_code": "INV-002",
+    "source_fixture_id": "C2-075",
+    "promised_by_full_name": "David Pham",
+    "promised_to_full_name": "Michael Le",
+    "description": "Send a written summary of the provider disruption and its impact by 1 December",
+    "due_date": "2026-12-01T16:59:00Z",
+    "status": "DELAYED",
+    "resolution_fixture_id": "C2-107"
+  },
+  {
+    "project_code": "INV-002",
+    "source_fixture_id": "C2-090",
+    "promised_by_full_name": "Ryan Vo",
+    "promised_to_full_name": "Michael Le",
+    "description": "Implement bounded retries, timeout handling and a 'pending verification' fallback by 2 December",
+    "due_date": "2026-12-02T16:59:00Z",
+    "status": "DELAYED",
+    "resolution_fixture_id": "C2-103"
+  },
+  {
+    "project_code": "INV-002",
+    "source_fixture_id": "C2-130",
+    "promised_by_full_name": "David Pham",
+    "promised_to_full_name": "Priya Shah",
+    "description": "Release the fallback to staging by 9 December",
+    "due_date": "2026-12-09T16:59:00Z",
+    "status": "PENDING",
+    "resolution_fixture_id": null
+  },
+  {
+    "project_code": "INV-002",
+    "source_fixture_id": "C2-141",
+    "promised_by_full_name": "Ryan Vo",
+    "promised_to_full_name": "David Pham",
+    "description": "Put a provider health check and alerting in place by 16 December",
+    "due_date": "2026-12-16T16:59:00Z",
+    "status": "PENDING",
+    "resolution_fixture_id": null
+  },
+  {
+    "project_code": "INV-003",
+    "source_fixture_id": "C3-074",
+    "promised_by_full_name": "Peter Nguyen",
+    "promised_to_full_name": "Olivia Tran",
+    "description": "Share a knowledge-transfer plan with Northstar by 25 November",
+    "due_date": "2026-11-25T16:59:00Z",
+    "status": "BROKEN",
+    "resolution_fixture_id": "C3-117"
+  },
+  {
+    "project_code": "INV-003",
+    "source_fixture_id": "C3-075",
+    "promised_by_full_name": "Mark Pham",
+    "promised_to_full_name": "Jason Le",
+    "description": "Hand over CRM mapping documentation, integration credentials inventory and technical decision log by 27 November",
+    "due_date": "2026-11-27T16:59:00Z",
+    "status": "BROKEN",
+    "resolution_fixture_id": "C3-103"
+  },
+  {
+    "project_code": "INV-003",
+    "source_fixture_id": "C3-119",
+    "promised_by_full_name": "Peter Nguyen",
+    "promised_to_full_name": "Olivia Tran",
+    "description": "Re-run the full dry run by 11 December",
+    "due_date": "2026-12-11T16:59:00Z",
+    "status": "PENDING",
+    "resolution_fixture_id": null
+  },
+  {
+    "project_code": "INV-003",
+    "source_fixture_id": "C3-132",
+    "promised_by_full_name": "Jason Le",
+    "promised_to_full_name": "Greg Hallman",
+    "description": "Send the recovery plan and name a permanent technical owner by 8 December",
+    "due_date": "2026-12-08T16:59:00Z",
+    "status": "PENDING",
+    "resolution_fixture_id": null
+  }
+]

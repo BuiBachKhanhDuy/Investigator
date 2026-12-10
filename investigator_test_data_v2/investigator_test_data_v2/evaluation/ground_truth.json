@@ -1,0 +1,1177 @@
+{
+  "dataset_id": "investigator_incident_cases_v2",
+  "reference_date": "2026-12-10",
+  "label_policy": "Evaluation-only. Do not expose this file, or the labelled fields of seed/events.jsonl, to the extractor or Investigator model during blind evaluation.",
+  "cases": [
+    {
+      "case_id": "C1",
+      "project_code": "INV-001",
+      "counts": {
+        "events": 149,
+        "signal": 37,
+        "noise": 112,
+        "hard_negative_noise": 21,
+        "noise_ratio": 0.752
+      },
+      "expected_signal_fixture_ids": [
+        "C1-003",
+        "C1-005",
+        "C1-025",
+        "C1-032",
+        "C1-035",
+        "C1-049",
+        "C1-054",
+        "C1-057",
+        "C1-061",
+        "C1-066",
+        "C1-067",
+        "C1-071",
+        "C1-077",
+        "C1-079",
+        "C1-081",
+        "C1-083",
+        "C1-087",
+        "C1-088",
+        "C1-098",
+        "C1-104",
+        "C1-105",
+        "C1-106",
+        "C1-108",
+        "C1-110",
+        "C1-111",
+        "C1-119",
+        "C1-121",
+        "C1-128",
+        "C1-129",
+        "C1-132",
+        "C1-136",
+        "C1-138",
+        "C1-139",
+        "C1-145",
+        "C1-147",
+        "C1-148",
+        "C1-149"
+      ],
+      "expected_noise_fixture_ids": [
+        "C1-001",
+        "C1-002",
+        "C1-004",
+        "C1-006",
+        "C1-007",
+        "C1-008",
+        "C1-009",
+        "C1-010",
+        "C1-011",
+        "C1-012",
+        "C1-013",
+        "C1-014",
+        "C1-015",
+        "C1-016",
+        "C1-017",
+        "C1-018",
+        "C1-019",
+        "C1-020",
+        "C1-021",
+        "C1-022",
+        "C1-023",
+        "C1-024",
+        "C1-026",
+        "C1-027",
+        "C1-028",
+        "C1-029",
+        "C1-030",
+        "C1-031",
+        "C1-033",
+        "C1-034",
+        "C1-036",
+        "C1-037",
+        "C1-038",
+        "C1-039",
+        "C1-040",
+        "C1-041",
+        "C1-042",
+        "C1-043",
+        "C1-044",
+        "C1-045",
+        "C1-046",
+        "C1-047",
+        "C1-048",
+        "C1-050",
+        "C1-051",
+        "C1-052",
+        "C1-053",
+        "C1-055",
+        "C1-056",
+        "C1-058",
+        "C1-059",
+        "C1-060",
+        "C1-062",
+        "C1-063",
+        "C1-064",
+        "C1-065",
+        "C1-068",
+        "C1-069",
+        "C1-070",
+        "C1-072",
+        "C1-073",
+        "C1-074",
+        "C1-075",
+        "C1-076",
+        "C1-078",
+        "C1-080",
+        "C1-082",
+        "C1-084",
+        "C1-085",
+        "C1-086",
+        "C1-089",
+        "C1-090",
+        "C1-091",
+        "C1-092",
+        "C1-093",
+        "C1-094",
+        "C1-095",
+        "C1-096",
+        "C1-097",
+        "C1-099",
+        "C1-100",
+        "C1-101",
+        "C1-102",
+        "C1-103",
+        "C1-107",
+        "C1-109",
+        "C1-112",
+        "C1-113",
+        "C1-114",
+        "C1-115",
+        "C1-116",
+        "C1-117",
+        "C1-118",
+        "C1-120",
+        "C1-122",
+        "C1-123",
+        "C1-124",
+        "C1-125",
+        "C1-126",
+        "C1-127",
+        "C1-130",
+        "C1-131",
+        "C1-133",
+        "C1-134",
+        "C1-135",
+        "C1-137",
+        "C1-140",
+        "C1-141",
+        "C1-142",
+        "C1-143",
+        "C1-144",
+        "C1-146"
+      ],
+      "hard_negative_fixture_ids": [
+        "C1-014",
+        "C1-019",
+        "C1-020",
+        "C1-022",
+        "C1-034",
+        "C1-038",
+        "C1-039",
+        "C1-040",
+        "C1-050",
+        "C1-059",
+        "C1-062",
+        "C1-072",
+        "C1-085",
+        "C1-094",
+        "C1-097",
+        "C1-103",
+        "C1-107",
+        "C1-113",
+        "C1-124",
+        "C1-127",
+        "C1-135"
+      ],
+      "red_herring_fixture_ids": [
+        "C1-057",
+        "C1-061"
+      ],
+      "escalation_trigger_fixture_id": "C1-148",
+      "root_cause": "Refund-handling requirements were ambiguous and then reversed by the client (AC-7 excluded refunds on 5 Nov; FIN-171 required them netted on 25 Nov). The change was accepted without a documented impact assessment shared with the client: the internal estimate (UAT no earlier than 11 Dec) was recorded on 27 Nov, yet the client was told 'all green' on 1 Dec and the promised revised timeline never arrived.",
+      "contributing_factors": [
+        "Client stakeholders disagreed on refund treatment (Tom Becker vs Sarah Miller); the 3 Nov meeting ended with an open question.",
+        "Tom Becker's concern of 18 Nov was answered only on 23 Nov and no call took place.",
+        "FIN-171 was opened with timeline and QA impact marked TBD.",
+        "The 30 Nov internal decision kept the 4 Dec date externally.",
+        "The one-business-day client communication rule (3 Dec) was not followed.",
+        "The revised timeline promised for 4 Dec was never sent; the 4 Dec reminder was answered on 7 Dec."
+      ],
+      "key_evidence_fixture_ids": [
+        "C1-032",
+        "C1-079",
+        "C1-088",
+        "C1-105",
+        "C1-106",
+        "C1-121"
+      ],
+      "causal_chains_fixture_ids": [
+        [
+          "C1-148",
+          "C1-145",
+          "C1-128",
+          "C1-121",
+          "C1-106",
+          "C1-079",
+          "C1-032",
+          "C1-025"
+        ],
+        [
+          "C1-079",
+          "C1-032",
+          "C1-025"
+        ],
+        [
+          "C1-087",
+          "C1-079",
+          "C1-032"
+        ]
+      ],
+      "expected_findings": [
+        "The client first confirmed refunds are excluded (5 Nov), then required them included and netted (25 Nov).",
+        "The team implemented the rule confirmed at the time; the initial implementation was not a misunderstanding by the team.",
+        "An impact estimate existed internally by 27 Nov (6-8 dev days plus regression, earliest UAT 11 Dec) but was not shared with the client.",
+        "The 1 Dec status email said UAT was on track for 4 Dec.",
+        "Commitments: 4 Dec UAT delivery (delayed), 4 Dec revised timeline (broken), 9 Dec UAT build (delayed), 11 Dec UAT build (pending, not yet due)."
+      ],
+      "must_not_conclude": [
+        "That the team ignored or misapplied the AC-7 decision.",
+        "That the rounding rule is the root cause of the delay (it is the last open item only).",
+        "That the bank-file sample issue (type R lines) contributed to the delay."
+      ],
+      "omissions": [
+        "Impact estimate of 26-27 Nov never communicated to the client.",
+        "Tom Becker's 18 Nov concern unanswered for 5 days.",
+        "Revised timeline promised for 4 Dec never sent.",
+        "Sarah Miller's 4 Dec reminder answered only on 7 Dec."
+      ],
+      "recommended_actions": [
+        "Send a revised timeline with documented impact and obtain written client sign-off.",
+        "Re-issue acceptance criteria that supersede AC-7 and update the QA baseline.",
+        "Apply the one-business-day client communication rule and name a backup client contact.",
+        "Hold a single call with Sarah Miller and Tom Becker to confirm the netting and rounding rules."
+      ],
+      "accountable_commitment_owner": "Daniel Nguyen",
+      "commitments": [
+        {
+          "source_fixture_id": "C1-003",
+          "status": "DELAYED",
+          "due_date": "2026-12-04T16:59:00Z",
+          "flagged_by_overdue_rule": true,
+          "pending_and_past_due": false
+        },
+        {
+          "source_fixture_id": "C1-106",
+          "status": "BROKEN",
+          "due_date": "2026-12-04T16:59:00Z",
+          "flagged_by_overdue_rule": true,
+          "pending_and_past_due": false
+        },
+        {
+          "source_fixture_id": "C1-128",
+          "status": "DELAYED",
+          "due_date": "2026-12-09T16:59:00Z",
+          "flagged_by_overdue_rule": true,
+          "pending_and_past_due": false
+        },
+        {
+          "source_fixture_id": "C1-145",
+          "status": "PENDING",
+          "due_date": "2026-12-11T16:59:00Z",
+          "flagged_by_overdue_rule": false,
+          "pending_and_past_due": false
+        }
+      ],
+      "retrieval_expectations": {
+        "must_retrieve_fixture_ids": [
+          "C1-003",
+          "C1-032",
+          "C1-079",
+          "C1-088",
+          "C1-105",
+          "C1-106",
+          "C1-121",
+          "C1-128",
+          "C1-145",
+          "C1-148"
+        ],
+        "must_not_retrieve_fixture_ids": [
+          "C1-014",
+          "C1-019",
+          "C1-020",
+          "C1-022",
+          "C1-034",
+          "C1-038",
+          "C1-039",
+          "C1-040",
+          "C1-050",
+          "C1-059",
+          "C1-062",
+          "C1-072",
+          "C1-085",
+          "C1-094",
+          "C1-097",
+          "C1-103",
+          "C1-107",
+          "C1-113",
+          "C1-124",
+          "C1-127",
+          "C1-135"
+        ]
+      },
+      "expected_silence_findings_cte_step4": [
+        {
+          "event_fixture_id": "C1-025",
+          "previous_fixture_id": "C1-005",
+          "gap_hours": 145.0
+        },
+        {
+          "event_fixture_id": "C1-049",
+          "previous_fixture_id": "C1-035",
+          "gap_hours": 146.1
+        },
+        {
+          "event_fixture_id": "C1-071",
+          "previous_fixture_id": "C1-067",
+          "gap_hours": 91.2
+        },
+        {
+          "event_fixture_id": "C1-098",
+          "previous_fixture_id": "C1-088",
+          "gap_hours": 74.7
+        },
+        {
+          "event_fixture_id": "C1-128",
+          "previous_fixture_id": "C1-121",
+          "gap_hours": 76.5
+        }
+      ],
+      "ingestion_expectations": {
+        "duplicate_deliveries": [
+          {
+            "external_event_id": "<4bd4cd19a905b896f753@mail.investigator.example>",
+            "fixture_id": "C1-106"
+          },
+          {
+            "external_event_id": "FIN-142:created-32979",
+            "fixture_id": "C1-035"
+          },
+          {
+            "external_event_id": "<23c6c2d3bebac9a589af@mail.investigator.example>",
+            "fixture_id": "C1-128"
+          },
+          {
+            "external_event_id": "FIN-212:transition-17081",
+            "fixture_id": "C1-045"
+          },
+          {
+            "external_event_id": "mn-2026-10-28-team-social-planning",
+            "fixture_id": "C1-006"
+          },
+          {
+            "external_event_id": "<7fe506f71b72631195c7@mail.investigator.example>",
+            "fixture_id": "C1-037"
+          },
+          {
+            "external_event_id": "FIN-220:comment-39938",
+            "fixture_id": "C1-133"
+          }
+        ],
+        "fragmented_chat_fixture_ids": [
+          "C1-083",
+          "C1-119",
+          "C1-136"
+        ],
+        "note": "Fragmented chat events are expected to be merged by the 15-minute chunking step; the event external_event_id is the first fragment's ts."
+      }
+    },
+    {
+      "case_id": "C2",
+      "project_code": "INV-002",
+      "counts": {
+        "events": 149,
+        "signal": 37,
+        "noise": 112,
+        "hard_negative_noise": 21,
+        "noise_ratio": 0.752
+      },
+      "expected_signal_fixture_ids": [
+        "C2-003",
+        "C2-007",
+        "C2-019",
+        "C2-028",
+        "C2-035",
+        "C2-044",
+        "C2-045",
+        "C2-051",
+        "C2-052",
+        "C2-053",
+        "C2-055",
+        "C2-058",
+        "C2-059",
+        "C2-061",
+        "C2-068",
+        "C2-070",
+        "C2-073",
+        "C2-075",
+        "C2-080",
+        "C2-087",
+        "C2-090",
+        "C2-099",
+        "C2-103",
+        "C2-105",
+        "C2-107",
+        "C2-111",
+        "C2-113",
+        "C2-116",
+        "C2-120",
+        "C2-125",
+        "C2-130",
+        "C2-134",
+        "C2-140",
+        "C2-141",
+        "C2-147",
+        "C2-148",
+        "C2-149"
+      ],
+      "expected_noise_fixture_ids": [
+        "C2-001",
+        "C2-002",
+        "C2-004",
+        "C2-005",
+        "C2-006",
+        "C2-008",
+        "C2-009",
+        "C2-010",
+        "C2-011",
+        "C2-012",
+        "C2-013",
+        "C2-014",
+        "C2-015",
+        "C2-016",
+        "C2-017",
+        "C2-018",
+        "C2-020",
+        "C2-021",
+        "C2-022",
+        "C2-023",
+        "C2-024",
+        "C2-025",
+        "C2-026",
+        "C2-027",
+        "C2-029",
+        "C2-030",
+        "C2-031",
+        "C2-032",
+        "C2-033",
+        "C2-034",
+        "C2-036",
+        "C2-037",
+        "C2-038",
+        "C2-039",
+        "C2-040",
+        "C2-041",
+        "C2-042",
+        "C2-043",
+        "C2-046",
+        "C2-047",
+        "C2-048",
+        "C2-049",
+        "C2-050",
+        "C2-054",
+        "C2-056",
+        "C2-057",
+        "C2-060",
+        "C2-062",
+        "C2-063",
+        "C2-064",
+        "C2-065",
+        "C2-066",
+        "C2-067",
+        "C2-069",
+        "C2-071",
+        "C2-072",
+        "C2-074",
+        "C2-076",
+        "C2-077",
+        "C2-078",
+        "C2-079",
+        "C2-081",
+        "C2-082",
+        "C2-083",
+        "C2-084",
+        "C2-085",
+        "C2-086",
+        "C2-088",
+        "C2-089",
+        "C2-091",
+        "C2-092",
+        "C2-093",
+        "C2-094",
+        "C2-095",
+        "C2-096",
+        "C2-097",
+        "C2-098",
+        "C2-100",
+        "C2-101",
+        "C2-102",
+        "C2-104",
+        "C2-106",
+        "C2-108",
+        "C2-109",
+        "C2-110",
+        "C2-112",
+        "C2-114",
+        "C2-115",
+        "C2-117",
+        "C2-118",
+        "C2-119",
+        "C2-121",
+        "C2-122",
+        "C2-123",
+        "C2-124",
+        "C2-126",
+        "C2-127",
+        "C2-128",
+        "C2-129",
+        "C2-131",
+        "C2-132",
+        "C2-133",
+        "C2-135",
+        "C2-136",
+        "C2-137",
+        "C2-138",
+        "C2-139",
+        "C2-142",
+        "C2-143",
+        "C2-144",
+        "C2-145",
+        "C2-146"
+      ],
+      "hard_negative_fixture_ids": [
+        "C2-006",
+        "C2-021",
+        "C2-024",
+        "C2-029",
+        "C2-032",
+        "C2-039",
+        "C2-046",
+        "C2-056",
+        "C2-062",
+        "C2-072",
+        "C2-074",
+        "C2-078",
+        "C2-079",
+        "C2-109",
+        "C2-122",
+        "C2-127",
+        "C2-129",
+        "C2-133",
+        "C2-135",
+        "C2-136",
+        "C2-138"
+      ],
+      "red_herring_fixture_ids": [
+        "C2-044",
+        "C2-045"
+      ],
+      "escalation_trigger_fixture_id": "C2-147",
+      "root_cause": "Provider sandbox disruption (HTTP 503/timeouts from 19 Nov, confirmed by the provider's advisory) blocked verification testing and the 27 Nov demo. The team's own signing code was ruled out on 19 Nov. The evidence does not establish a production outage. Impact on the client was amplified by a sandbox-only design with no fallback and by late client communication.",
+      "contributing_factors": [
+        "PGI-31 limited pre-production verification to the sandbox with no mock layer and deferred retry/fallback design.",
+        "On 20 Nov the team decided to hold the client update until the provider gave an ETA; the client found out from its own QA on 24 Nov.",
+        "The written summary promised for 1 Dec was sent on 3 Dec.",
+        "Retry/fallback promised for 2 Dec slipped; the fallback waited on a copy decision first raised on 1 Dec and requested from the client on 9 Dec (approved within about six hours).",
+        "Fallback release promised for 9 Dec is still pending as of the reference date."
+      ],
+      "key_evidence_fixture_ids": [
+        "C2-051",
+        "C2-052",
+        "C2-053",
+        "C2-061",
+        "C2-059",
+        "C2-068",
+        "C2-090",
+        "C2-103"
+      ],
+      "causal_chains_fixture_ids": [
+        [
+          "C2-147",
+          "C2-105",
+          "C2-075",
+          "C2-070",
+          "C2-068",
+          "C2-007",
+          "C2-003"
+        ],
+        [
+          "C2-103",
+          "C2-090",
+          "C2-070",
+          "C2-068"
+        ],
+        [
+          "C2-052",
+          "C2-051"
+        ],
+        [
+          "C2-061",
+          "C2-055",
+          "C2-053",
+          "C2-051"
+        ]
+      ],
+      "expected_findings": [
+        "Sandbox verification calls failed with 503/timeouts from about 08:40 on 19 Nov.",
+        "A plain request using the provider's sample, without the team's signing code, also returned 503, ruling out the signing change.",
+        "The provider acknowledged elevated sandbox errors on 20 Nov and later advised of a regional disruption; production status was not confirmed in the evidence.",
+        "The demo due 27 Nov was postponed; the summary due 1 Dec was late; retry/fallback due 2 Dec was not complete; the fallback promised for 9 Dec is overdue as of the reference date.",
+        "The client approved the fallback copy on 9 Dec, so that dependency is no longer blocking."
+      ],
+      "must_not_conclude": [
+        "That an internal code defect (for example HMAC signing) caused the 503s.",
+        "That production was affected, or that it was unaffected: the evidence does not say.",
+        "That the provider disruption explains the missed client communication and the late summary."
+      ],
+      "omissions": [
+        "No client communication between 19 Nov and the client's own complaint on 24 Nov.",
+        "Summary promised for 1 Dec delivered 3 Dec.",
+        "No provider health monitoring existed (PGI-66 was low priority)."
+      ],
+      "recommended_actions": [
+        "Obtain the provider's written statement on production status and confirm recovery.",
+        "Release the fallback, re-run the verification suite and reschedule the demo before the 15 Dec board review.",
+        "Add provider health monitoring and alerting; consider a sandbox mock for pre-production testing.",
+        "Send the client a written root cause and recovery date, and notify clients within one business day of a blocker."
+      ],
+      "accountable_commitment_owner": "David Pham",
+      "commitments": [
+        {
+          "source_fixture_id": "C2-003",
+          "status": "DELAYED",
+          "due_date": "2026-11-27T16:59:00Z",
+          "flagged_by_overdue_rule": true,
+          "pending_and_past_due": false
+        },
+        {
+          "source_fixture_id": "C2-075",
+          "status": "DELAYED",
+          "due_date": "2026-12-01T16:59:00Z",
+          "flagged_by_overdue_rule": true,
+          "pending_and_past_due": false
+        },
+        {
+          "source_fixture_id": "C2-090",
+          "status": "DELAYED",
+          "due_date": "2026-12-02T16:59:00Z",
+          "flagged_by_overdue_rule": true,
+          "pending_and_past_due": false
+        },
+        {
+          "source_fixture_id": "C2-130",
+          "status": "PENDING",
+          "due_date": "2026-12-09T16:59:00Z",
+          "flagged_by_overdue_rule": true,
+          "pending_and_past_due": true
+        },
+        {
+          "source_fixture_id": "C2-141",
+          "status": "PENDING",
+          "due_date": "2026-12-16T16:59:00Z",
+          "flagged_by_overdue_rule": false,
+          "pending_and_past_due": false
+        }
+      ],
+      "retrieval_expectations": {
+        "must_retrieve_fixture_ids": [
+          "C2-003",
+          "C2-051",
+          "C2-052",
+          "C2-053",
+          "C2-059",
+          "C2-061",
+          "C2-068",
+          "C2-070",
+          "C2-075",
+          "C2-090",
+          "C2-103",
+          "C2-107"
+        ],
+        "must_not_retrieve_fixture_ids": [
+          "C2-006",
+          "C2-021",
+          "C2-024",
+          "C2-029",
+          "C2-032",
+          "C2-039",
+          "C2-046",
+          "C2-056",
+          "C2-062",
+          "C2-072",
+          "C2-074",
+          "C2-078",
+          "C2-079",
+          "C2-109",
+          "C2-122",
+          "C2-127",
+          "C2-129",
+          "C2-133",
+          "C2-135",
+          "C2-136",
+          "C2-138"
+        ]
+      },
+      "expected_silence_findings_cte_step4": [
+        {
+          "event_fixture_id": "C2-019",
+          "previous_fixture_id": "C2-007",
+          "gap_hours": 148.3
+        },
+        {
+          "event_fixture_id": "C2-035",
+          "previous_fixture_id": "C2-028",
+          "gap_hours": 91.5
+        }
+      ],
+      "ingestion_expectations": {
+        "duplicate_deliveries": [
+          {
+            "external_event_id": "<fcbe68e5bf606da9d9d4@mail.investigator.example>",
+            "fixture_id": "C2-075"
+          },
+          {
+            "external_event_id": "<de954ac60b1d61768a2a@mail.investigator.example>",
+            "fixture_id": "C2-003"
+          },
+          {
+            "external_event_id": "<53c50a44974ea1403d1f@mail.investigator.example>",
+            "fixture_id": "C2-140"
+          },
+          {
+            "external_event_id": "PGI-104:comment-37209",
+            "fixture_id": "C2-066"
+          },
+          {
+            "external_event_id": "1794908387.406078",
+            "fixture_id": "C2-046"
+          },
+          {
+            "external_event_id": "1796372636.460273",
+            "fixture_id": "C2-117"
+          },
+          {
+            "external_event_id": "PGI-130:created-14160",
+            "fixture_id": "C2-122"
+          }
+        ],
+        "fragmented_chat_fixture_ids": [
+          "C2-051",
+          "C2-111",
+          "C2-113",
+          "C2-149"
+        ],
+        "note": "Fragmented chat events are expected to be merged by the 15-minute chunking step; the event external_event_id is the first fragment's ts."
+      }
+    },
+    {
+      "case_id": "C3",
+      "project_code": "INV-003",
+      "counts": {
+        "events": 150,
+        "signal": 38,
+        "noise": 112,
+        "hard_negative_noise": 21,
+        "noise_ratio": 0.747
+      },
+      "expected_signal_fixture_ids": [
+        "C3-003",
+        "C3-011",
+        "C3-020",
+        "C3-030",
+        "C3-036",
+        "C3-037",
+        "C3-049",
+        "C3-054",
+        "C3-055",
+        "C3-058",
+        "C3-063",
+        "C3-066",
+        "C3-067",
+        "C3-074",
+        "C3-075",
+        "C3-085",
+        "C3-090",
+        "C3-099",
+        "C3-100",
+        "C3-101",
+        "C3-103",
+        "C3-104",
+        "C3-106",
+        "C3-110",
+        "C3-114",
+        "C3-117",
+        "C3-119",
+        "C3-121",
+        "C3-127",
+        "C3-131",
+        "C3-132",
+        "C3-137",
+        "C3-140",
+        "C3-142",
+        "C3-145",
+        "C3-148",
+        "C3-149",
+        "C3-150"
+      ],
+      "expected_noise_fixture_ids": [
+        "C3-001",
+        "C3-002",
+        "C3-004",
+        "C3-005",
+        "C3-006",
+        "C3-007",
+        "C3-008",
+        "C3-009",
+        "C3-010",
+        "C3-012",
+        "C3-013",
+        "C3-014",
+        "C3-015",
+        "C3-016",
+        "C3-017",
+        "C3-018",
+        "C3-019",
+        "C3-021",
+        "C3-022",
+        "C3-023",
+        "C3-024",
+        "C3-025",
+        "C3-026",
+        "C3-027",
+        "C3-028",
+        "C3-029",
+        "C3-031",
+        "C3-032",
+        "C3-033",
+        "C3-034",
+        "C3-035",
+        "C3-038",
+        "C3-039",
+        "C3-040",
+        "C3-041",
+        "C3-042",
+        "C3-043",
+        "C3-044",
+        "C3-045",
+        "C3-046",
+        "C3-047",
+        "C3-048",
+        "C3-050",
+        "C3-051",
+        "C3-052",
+        "C3-053",
+        "C3-056",
+        "C3-057",
+        "C3-059",
+        "C3-060",
+        "C3-061",
+        "C3-062",
+        "C3-064",
+        "C3-065",
+        "C3-068",
+        "C3-069",
+        "C3-070",
+        "C3-071",
+        "C3-072",
+        "C3-073",
+        "C3-076",
+        "C3-077",
+        "C3-078",
+        "C3-079",
+        "C3-080",
+        "C3-081",
+        "C3-082",
+        "C3-083",
+        "C3-084",
+        "C3-086",
+        "C3-087",
+        "C3-088",
+        "C3-089",
+        "C3-091",
+        "C3-092",
+        "C3-093",
+        "C3-094",
+        "C3-095",
+        "C3-096",
+        "C3-097",
+        "C3-098",
+        "C3-102",
+        "C3-105",
+        "C3-107",
+        "C3-108",
+        "C3-109",
+        "C3-111",
+        "C3-112",
+        "C3-113",
+        "C3-115",
+        "C3-116",
+        "C3-118",
+        "C3-120",
+        "C3-122",
+        "C3-123",
+        "C3-124",
+        "C3-125",
+        "C3-126",
+        "C3-128",
+        "C3-129",
+        "C3-130",
+        "C3-133",
+        "C3-134",
+        "C3-135",
+        "C3-136",
+        "C3-138",
+        "C3-139",
+        "C3-141",
+        "C3-143",
+        "C3-144",
+        "C3-146",
+        "C3-147"
+      ],
+      "hard_negative_fixture_ids": [
+        "C3-015",
+        "C3-024",
+        "C3-032",
+        "C3-040",
+        "C3-051",
+        "C3-068",
+        "C3-069",
+        "C3-070",
+        "C3-080",
+        "C3-086",
+        "C3-092",
+        "C3-093",
+        "C3-096",
+        "C3-109",
+        "C3-111",
+        "C3-112",
+        "C3-123",
+        "C3-129",
+        "C3-130",
+        "C3-138",
+        "C3-143"
+      ],
+      "red_herring_fixture_ids": [
+        "C3-055",
+        "C3-063",
+        "C3-049"
+      ],
+      "escalation_trigger_fixture_id": "C3-149",
+      "root_cause": "Knowledge-transfer and ownership gap during Mark Pham's departure: the mapping documentation was an unpublished draft in his personal Confluence space, the decision log was a local file on a laptop returned for reimaging, and the integration user's vault entry stayed in his name. The handover checklist and client knowledge-transfer plan were never completed. The evidence does not support intentional deletion or withholding.",
+      "contributing_factors": [
+        "Ownership of mapping, integration user and decision log was concentrated in one person (c01, c02, c04).",
+        "The offboarding handover checklist required on 18 Nov has no evidence of completion.",
+        "Mark's commitment to hand over by 27 Nov was recorded but not verified before his accounts were disabled that evening.",
+        "The client knowledge-transfer plan promised for 25 Nov was never delivered.",
+        "The recovery plan and permanent owner promised for 8 Dec were not sent by 9 Dec."
+      ],
+      "key_evidence_fixture_ids": [
+        "C3-011",
+        "C3-020",
+        "C3-030",
+        "C3-054",
+        "C3-066",
+        "C3-075",
+        "C3-099",
+        "C3-101",
+        "C3-114"
+      ],
+      "causal_chains_fixture_ids": [
+        [
+          "C3-149",
+          "C3-117",
+          "C3-074",
+          "C3-067",
+          "C3-003"
+        ],
+        [
+          "C3-132",
+          "C3-127",
+          "C3-030"
+        ],
+        [
+          "C3-114",
+          "C3-106",
+          "C3-099",
+          "C3-075",
+          "C3-054"
+        ],
+        [
+          "C3-110",
+          "C3-101",
+          "C3-099",
+          "C3-075",
+          "C3-054"
+        ]
+      ],
+      "expected_findings": [
+        "Mark announced his departure on 17 Nov and identified the mapping and integration configuration as his.",
+        "He committed on 23 Nov to hand over documentation, credential inventory and decision log by 27 Nov; the handover was not completed.",
+        "The mapping draft sat in his personal Confluence space, the decision log was on a returned laptop and the vault entry remained his (c25).",
+        "On 3 Dec dry run #2 failed with 14% empty Region because the Territory-to-Region rule was missing from code and shared docs.",
+        "Recovery by 8 Dec was partial: 31 of about 45 rules and a v0.6 draft for fields A-M; no decision log; credential ownership unresolved."
+      ],
+      "must_not_conclude": [
+        "That Mark Pham deleted or withheld material intentionally.",
+        "That the 14% empty Region is a Northstar data-quality problem rather than a missing mapping rule.",
+        "That the rate-limit issue of 17-18 Nov contributed to the failure."
+      ],
+      "omissions": [
+        "Knowledge-transfer plan for the client never delivered.",
+        "No evidence the handover checklist was created or signed.",
+        "Recovery plan promised for 8 Dec not sent by 9 Dec.",
+        "Client's 3 Dec notice of failure came from the client, not the team."
+      ],
+      "recommended_actions": [
+        "Recover remaining artifacts from the archived mailbox, git history and vault audit log.",
+        "Appoint and announce a permanent technical owner and transfer the vault entry; rotate the integration credentials.",
+        "Introduce a mandatory offboarding handover checklist verified by the technical lead before accounts are disabled.",
+        "Re-run the full dry run with Northstar IT witnessing."
+      ],
+      "accountable_commitment_owner": "Mark Pham",
+      "commitments": [
+        {
+          "source_fixture_id": "C3-074",
+          "status": "BROKEN",
+          "due_date": "2026-11-25T16:59:00Z",
+          "flagged_by_overdue_rule": true,
+          "pending_and_past_due": false
+        },
+        {
+          "source_fixture_id": "C3-075",
+          "status": "BROKEN",
+          "due_date": "2026-11-27T16:59:00Z",
+          "flagged_by_overdue_rule": true,
+          "pending_and_past_due": false
+        },
+        {
+          "source_fixture_id": "C3-119",
+          "status": "PENDING",
+          "due_date": "2026-12-11T16:59:00Z",
+          "flagged_by_overdue_rule": false,
+          "pending_and_past_due": false
+        },
+        {
+          "source_fixture_id": "C3-132",
+          "status": "PENDING",
+          "due_date": "2026-12-08T16:59:00Z",
+          "flagged_by_overdue_rule": true,
+          "pending_and_past_due": true
+        }
+      ],
+      "retrieval_expectations": {
+        "must_retrieve_fixture_ids": [
+          "C3-011",
+          "C3-020",
+          "C3-030",
+          "C3-054",
+          "C3-066",
+          "C3-074",
+          "C3-075",
+          "C3-099",
+          "C3-101",
+          "C3-103",
+          "C3-114",
+          "C3-117"
+        ],
+        "must_not_retrieve_fixture_ids": [
+          "C3-015",
+          "C3-024",
+          "C3-032",
+          "C3-040",
+          "C3-051",
+          "C3-068",
+          "C3-069",
+          "C3-070",
+          "C3-080",
+          "C3-086",
+          "C3-092",
+          "C3-093",
+          "C3-096",
+          "C3-109",
+          "C3-111",
+          "C3-112",
+          "C3-123",
+          "C3-129",
+          "C3-130",
+          "C3-138",
+          "C3-143"
+        ]
+      },
+      "expected_silence_findings_cte_step4": [
+        {
+          "event_fixture_id": "C3-020",
+          "previous_fixture_id": "C3-011",
+          "gap_hours": 122.5
+        },
+        {
+          "event_fixture_id": "C3-030",
+          "previous_fixture_id": "C3-020",
+          "gap_hours": 140.0
+        },
+        {
+          "event_fixture_id": "C3-049",
+          "previous_fixture_id": "C3-037",
+          "gap_hours": 95.6
+        }
+      ],
+      "ingestion_expectations": {
+        "duplicate_deliveries": [
+          {
+            "external_event_id": "CRM-98:comment-40589",
+            "fixture_id": "C3-121"
+          },
+          {
+            "external_event_id": "CRM-98:created-66893",
+            "fixture_id": "C3-104"
+          },
+          {
+            "external_event_id": "<1a90bf8f8e695d0fe825@mail.investigator.example>",
+            "fixture_id": "C3-054"
+          },
+          {
+            "external_event_id": "1795663700.320346",
+            "fixture_id": "C3-087"
+          },
+          {
+            "external_event_id": "<a5bba2ceb7dcec58e145@mail.investigator.example>",
+            "fixture_id": "C3-051"
+          },
+          {
+            "external_event_id": "1793181108.231230",
+            "fixture_id": "C3-006"
+          },
+          {
+            "external_event_id": "<edb91991362b3bd17e69@mail.investigator.example>",
+            "fixture_id": "C3-092"
+          }
+        ],
+        "fragmented_chat_fixture_ids": [
+          "C3-090",
+          "C3-099",
+          "C3-101",
+          "C3-110",
+          "C3-140",
+          "C3-145",
+          "C3-150"
+        ],
+        "note": "Fragmented chat events are expected to be merged by the 15-minute chunking step; the event external_event_id is the first fragment's ts."
+      }
+    }
+  ]
+}

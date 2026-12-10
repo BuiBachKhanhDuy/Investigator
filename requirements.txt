@@ -1,0 +1,4 @@
+psycopg[binary]
+google-genai
+pydantic
+requests

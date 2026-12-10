@@ -1,0 +1,107 @@
+[
+  {
+    "full_name": "Sarah Miller",
+    "role": "CLIENT",
+    "organization": "Finora"
+  },
+  {
+    "full_name": "Tom Becker",
+    "role": "CLIENT",
+    "organization": "Finora"
+  },
+  {
+    "full_name": "Michael Le",
+    "role": "CLIENT",
+    "organization": "PayNova"
+  },
+  {
+    "full_name": "Priya Shah",
+    "role": "CLIENT",
+    "organization": "PayNova"
+  },
+  {
+    "full_name": "Olivia Tran",
+    "role": "CLIENT",
+    "organization": "Northstar"
+  },
+  {
+    "full_name": "Greg Hallman",
+    "role": "CLIENT",
+    "organization": "Northstar"
+  },
+  {
+    "full_name": "Daniel Nguyen",
+    "role": "PM",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "David Pham",
+    "role": "PM",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "Peter Nguyen",
+    "role": "PM",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "Linda Ho",
+    "role": "TECH_LEAD",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "Ryan Vo",
+    "role": "TECH_LEAD",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "Jason Le",
+    "role": "TECH_LEAD",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "Alex Tran",
+    "role": "DEV",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "Victor Lam",
+    "role": "DEV",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "Kevin Nguyen",
+    "role": "DEV",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "Sam Ortiz",
+    "role": "DEV",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "Mark Pham",
+    "role": "DEV",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "Chris Dang",
+    "role": "DEV",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "Emma Pham",
+    "role": "QA",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "Anna Vo",
+    "role": "QA",
+    "organization": "Investigator Labs"
+  },
+  {
+    "full_name": "Hannah Bui",
+    "role": "STAKEHOLDER",
+    "organization": "Investigator Labs"
+  }
+]
