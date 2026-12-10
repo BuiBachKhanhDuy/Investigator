@@ -1,5 +1,6 @@
 .env
 .extract_cache/
+.vocab_cache/
 __pycache__/
 *.pyc
 .pytest_cache/
