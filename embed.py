@@ -28,15 +28,27 @@ def query(text: str) -> str:
     return f"Instruct: Given an investigation query, retrieve relevant event logs and messages\nQuery: {text}"
 
 
+def ollama_post(url: str, payload: dict, timeout: float) -> dict:
+    """POST to the local Ollama server; the usual failures become errors that say what to do."""
+    try:
+        response = requests.post(url, json=payload, timeout=timeout)
+    except requests.ConnectionError as err:
+        raise RuntimeError(f"Cannot reach Ollama at {url}. Start it with `ollama serve`.") from err
+    except requests.Timeout as err:
+        raise RuntimeError(f"Ollama did not answer within {timeout}s ({url}, model {payload['model']}). "
+                           "Check `ollama ps`: a model running partly on CPU is very slow.") from err
+    if response.status_code == 404:
+        raise RuntimeError(f"Ollama has no model {payload['model']}. Run `ollama pull {payload['model']}`.")
+    if not response.ok:
+        raise RuntimeError(f"Ollama {response.status_code}: {response.text[:300]}")
+    return response.json()
+
+
 def embed(texts: list[str], keep_alive: int = -1) -> list[list[float]]:
     """keep_alive=0 unloads the model right after answering, to free the GPU for a chat model."""
-    resp = requests.post(
-        OLLAMA_URL,
-        json={"model": MODEL, "input": texts, "dimensions": DIMS, "keep_alive": keep_alive},
-        timeout=300,
-    )
-    resp.raise_for_status()
-    vectors = resp.json()["embeddings"]
+    vectors = ollama_post(
+        OLLAMA_URL, {"model": MODEL, "input": texts, "dimensions": DIMS, "keep_alive": keep_alive}, 300
+    )["embeddings"]
     assert len(vectors) == len(texts), f"sent {len(texts)} texts, got {len(vectors)} vectors"
     assert all(len(v) == DIMS for v in vectors), f"expected {DIMS} dims, got {len(vectors[0])}"
     return vectors

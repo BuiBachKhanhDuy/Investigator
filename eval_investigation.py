@@ -15,13 +15,12 @@ import re
 import sys
 from typing import Literal
 
-import requests
 from pydantic import BaseModel, TypeAdapter
 
 import eval_ingestion
 import investigator as inv
 from db import DATA, ROOT, connect
-from embed import MODEL as TOKENIZER_MODEL, OLLAMA_URL as EMBED_URL
+from embed import MODEL as TOKENIZER_MODEL, OLLAMA_URL as EMBED_URL, ollama_post
 
 RUNS = ROOT / "eval_runs.json"
 JUDGE_MODEL = os.environ.get("JUDGE_MODEL", inv.MODEL)
@@ -119,10 +118,8 @@ def checks_for(case: dict, raw_by_fixture: dict[str, str]) -> list[dict]:
 
 def count_tokens(text: str) -> int:
     """Exact Qwen3 token count: the local embedding model shares the chat model's tokenizer and reports it."""
-    response = requests.post(EMBED_URL, timeout=300, json={
-        "model": TOKENIZER_MODEL, "input": text, "truncate": False, "options": {"num_ctx": 24576}})
-    response.raise_for_status()
-    return response.json()["prompt_eval_count"]
+    return ollama_post(EMBED_URL, {"model": TOKENIZER_MODEL, "input": text, "truncate": False,
+                                   "options": {"num_ctx": 24576}}, 300)["prompt_eval_count"]
 
 
 def judge(checks: list[dict], report: dict) -> list[dict]:
@@ -220,6 +217,8 @@ def score(run: dict, case: dict, fixtures: dict[str, str]) -> dict:
         **citation_scores(report, ids, set(fixtures)),
         "query": f"{run['project_code']} {run['label']}",
         "load_s": report["meta"]["llm"]["load_s"],
+        "guard": report["meta"].get("guard"), "steps": len(report["causal_timeline"]),
+        "unmapped": len(report["unmapped_refs"]), "unverified": len(report["unverified_quotes"]),
         "retrieval_s": latency["embedding_s"] + latency["sql_s"], "llm_s": latency["llm_s"], "total_s": latency["total_s"],
         "total": run["total"], "filtered": run["filtered"],
         "noise_reduction": pct(run["total"] - run["filtered"], run["total"]),
@@ -296,6 +295,17 @@ def print_report(runs: list[dict], truth: dict, fixtures: dict[str, str]) -> Non
               f"{count(verdicts, 'H', 'PARTIAL')} of {n('H')}")
         print(f"  ledger            status+overdue correct {total('ledger_ok')}/{total('commitments')}, "
               f"extra entries {total('ledger_extra')}")
+        print(f"  saved report      unmapped refs {total('unmapped')}, unverified quotes {total('unverified')}, "
+              f"longest timeline {max(s['steps'] for s in group)} steps")
+        changes = [s["guard"] for s in group if s["guard"]]
+        if changes:  # the saved report is clean by construction; this is how the model did before the guard
+            quotes = sum(c["model_quotes"] for c in changes)
+            replaced = sum(len(c["quote_fallbacks"]) for c in changes)
+            print(f"  model before guard quotes verbatim {quotes - replaced}/{quotes}, unknown refs "
+                  f"{sum(len(c['removed_refs']) for c in changes)}, citations dropped "
+                  f"{sum(c['dropped_citations'] for c in changes)}, timeline steps dropped/duplicate/capped "
+                  f"{sum(c['dropped_steps'] for c in changes)}/{sum(c['duplicate_steps'] for c in changes)}/"
+                  f"{sum(c['capped_steps'] for c in changes)}")
         times = sorted(s["total_s"] for s in group)
         print(f"  latency           retrieval {mean('retrieval_s'):.1f}s + LLM {mean('llm_s'):.1f}s (model load {mean('load_s'):.1f}s) = "
               f"{mean('total_s'):.1f}s mean (min {times[0]:.1f}, max {times[-1]:.1f}; under 10s: "

@@ -10,7 +10,8 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import investigator  # noqa: E402
-from investigator import Report, build_ledger, format_context, resolve_aliases, unverified_quotes  # noqa: E402
+from investigator import (Report, build_ledger, format_context, guard_report, reference_time,  # noqa: E402
+                          resolve_aliases, unverified_quotes)
 
 
 def row(**over):
@@ -66,6 +67,118 @@ def test_build_ledger():
     assert ledger[0] == {"description": "ship it", "promised_by": "A (DEV)", "promised_at": made.isoformat(),
                          "due_date": "2030-01-31", "status": "BROKEN", "overdue": True, "evidence_ref": "E2"}
     assert ledger[3]["due_date"] is None
+
+
+def guarded(**over):
+    draft = {**{k: REPORT[k] for k in ("root_cause", "causal_timeline", "evidence_citations")}, **over}
+    return draft
+
+
+def step(ref, when="1999-01-01"):
+    return {"occurred_at": when, "event_ref": ref, "role_in_chain": "r", "summary": f"s [{ref}]"}
+
+
+def test_guard_removes_unknown_refs():
+    cause = {"summary": "A [E1, E9] and B [E7]; see E8.", "contributing_factors": ["f (E1) [E2]"],
+             "communication_gaps": ["[E99]"], "citations": ["[E1]", "E9", "E2, E1"]}
+    report, changes = guard_report(guarded(root_cause=cause, causal_timeline=[step("E9"), step("[E2]")],
+                                           evidence_citations=[{"event_ref": "E9", "verbatim_quote": "x"}]),
+                                   [row(), row()])
+    assert report["root_cause"] == {"summary": "A [E1] and B; see .", "contributing_factors": ["f (E1) [E2]"],
+                                    "communication_gaps": [""], "citations": ["E1", "E2"]}
+    assert [s["event_ref"] for s in report["causal_timeline"]] == ["E2"] and report["evidence_citations"] == []
+    assert changes["removed_refs"] == ["E7", "E8", "E9", "E99"]
+    assert changes["dropped_citations"] == 1 and changes["dropped_steps"] == 1
+
+
+def test_guard_replaces_misquotes_with_real_text():
+    raw = "Hi Sam,\n\nThe export job failed again on Tuesday. We will retry on Friday.\n> The export job passed."
+    quotes = ["We will retry on Friday.", "The export job has failed on Tuesday", "", "totally invented words"]
+    report, changes = guard_report(
+        guarded(evidence_citations=[{"event_ref": "E1", "verbatim_quote": q} for q in quotes]), [row(raw_content=raw)])
+    saved = [c["verbatim_quote"] for c in report["evidence_citations"]]
+    assert saved[0] == quotes[0] and saved[1] == "The export job failed again on Tuesday."
+    assert all(q and q in raw and not q.startswith(">") and "passed" not in q for q in saved), saved
+    assert [f["model_quote"] for f in changes["quote_fallbacks"]] == quotes[1:] and changes["model_quotes"] == 4
+    assert unverified_quotes(report, {"E1": raw}) == []
+
+
+def test_guard_timeline():
+    def at(day):
+        return datetime(2030, 1, day, tzinfo=timezone.utc)
+    rows = [row(occurred_at=at(k)) for k in range(1, 21)]
+    rows.append({**tracker("2030-03-01"), "event_id": rows[0]["event_id"], "promised_at": at(1)})  # E21 repeats E1
+    cause = {"summary": "late cause [E20]", "contributing_factors": [], "communication_gaps": [], "citations": []}
+    steps = [step(f"E{k}") for k in (21, 1, *range(19, 1, -1), 20)]
+    report, changes = guard_report(guarded(root_cause=cause, causal_timeline=steps, evidence_citations=[]), rows)
+    timeline = report["causal_timeline"]
+    assert len(timeline) == 12 and changes["duplicate_steps"] == 1 and changes["capped_steps"] == 8
+    assert [s["occurred_at"] for s in timeline] == sorted(s["occurred_at"] for s in timeline)
+    assert timeline[0]["occurred_at"] == at(1).isoformat(), "dated by the database, not the model or the due date"
+    assert "E20" in [s["event_ref"] for s in timeline], "an event the root cause cites was cut"
+
+
+def test_reference_time():
+    assert reference_time("2030-02-01") == ("2030-02-01", "2030-02-01T23:59:59Z")
+    assert reference_time("2030-02-01T08:30:00Z") == ("2030-02-01", "2030-02-01T08:30:00+00:00")
+    assert reference_time("2030-02-01T08:30:00")[1] == "2030-02-01T08:30:00+00:00"
+    assert reference_time(None)[0] == datetime.now(timezone.utc).date().isoformat()
+    for bad in ("01/02/2030", "2030-13-01", "soon"):
+        try:
+            reference_time(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {bad}")
+
+
+def test_project_without_evidence():
+    """No events at all: a report is still saved, and no model is asked to invent one."""
+    saved = []
+
+    class Conn:
+        def execute(self, sql, params=()):
+            saved.append((sql, params))
+            value = 0 if "count(*)" in sql else "id"
+            rows = [] if ("unnest" in sql or "occurred_at" in sql) else [(value,)]
+            return type("C", (), {"fetchone": lambda _: rows[0], "__iter__": lambda _: iter(rows),
+                                  "fetchall": lambda _: rows})()
+
+        def commit(self):
+            pass
+
+    class Cursor:
+        description = []
+
+        def __init__(self, conn):
+            pass
+
+        def execute(self, sql, params):
+            pass
+
+        def fetchall(self):
+            return []
+
+    names = ("RawCursor", "embed", "cached_vocabulary", "call_llm")
+    real = [getattr(investigator, n) for n in names]
+    investigator.RawCursor, investigator.embed = Cursor, lambda texts, keep_alive=-1: [[0.0]]
+    investigator.cached_vocabulary, investigator.call_llm = lambda code, tags: {}, None
+    try:
+        result = investigator.investigate(Conn(), "EMPTY", "where is it?")
+    finally:
+        for name, value in zip(names, real):
+            setattr(investigator, name, value)
+    report = result["report"]
+    assert result["filtered_events_count"] == 0 and report["promises_ledger"] == report["causal_timeline"] == []
+    assert "No evidence" in report["root_cause"]["summary"] and "INSERT INTO escalations" in saved[-1][0]
+
+
+def test_ollama_unreachable():
+    try:
+        investigator.ollama_post("http://127.0.0.1:9/api/chat", {"model": "m"}, 5)
+    except RuntimeError as err:
+        assert "ollama serve" in str(err)
+    else:
+        raise AssertionError("no error")
 
 
 def test_schema():

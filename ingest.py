@@ -105,6 +105,16 @@ def parse_ts(value: str) -> datetime:
 
 def prepare(rows: list[dict]) -> list[dict]:
     """Drop webhook replays (latest attempt wins), then merge chat fragments. Returns chronological events."""
+    for r in rows:
+        missing = [k for k in ("project_code", "source_channel", "external_event_id", "occurred_at", "raw_content")
+                   if not r.get(k)]
+        if missing:
+            raise ValueError(f"message {r.get('external_event_id') or '?'}: missing {', '.join(missing)}")
+        if r["source_channel"] not in CHANNELS:
+            raise ValueError(f"message {r['external_event_id']}: source_channel {r['source_channel']!r} "
+                             f"is not one of {', '.join(CHANNELS)}")
+    # a pasted message may name no sender: stored with actor_id NULL, like any unknown handle
+    rows = [{**r, "actor_handle": r.get("actor_handle") or "unknown"} for r in rows]
     latest = {}
     for r in sorted(rows, key=lambda r: r.get("delivery_attempt", 1)):
         latest[(r["project_code"], r["source_channel"], r["external_event_id"])] = r
@@ -118,7 +128,7 @@ def prepare(rows: list[dict]) -> list[dict]:
         head, last_at, handle = last_chat.get(key, (None, None, None))
         at = parse_ts(r["occurred_at"])
         # consecutive in the channel: another speaker in between ends the fragment group
-        if head and handle == r["actor_handle"] and at - last_at <= MERGE_GAP:
+        if head and handle == r["actor_handle"] != "unknown" and at - last_at <= MERGE_GAP:
             head["raw_content"] += "\n" + r["raw_content"]
             ids = head["source_raw"].setdefault("merged_message_ids", [head["external_event_id"]])
             ids.append(r["external_event_id"])

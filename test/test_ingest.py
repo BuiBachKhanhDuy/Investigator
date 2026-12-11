@@ -36,6 +36,30 @@ def test_live_message_without_dataset_fields():
     assert event_key({**event, "fixture_id": "C1-001"}) == "C1-001"
 
 
+def test_pasted_message_without_sender_or_with_bad_fields():
+    base = {"project_code": "P", "source_channel": "CHAT", "external_event_id": "1", "raw_content": "hi",
+            "occurred_at": "2026-11-01T00:00:00Z"}
+    events = prepare([base, {**base, "external_event_id": "2", "raw_content": "other person"}])
+    assert [e["actor_handle"] for e in events] == ["unknown", "unknown"], "unnamed senders were merged"
+    for broken, word in (({**base, "occurred_at": None}, "occurred_at"), ({**base, "source_channel": "SMS"}, "SMS")):
+        try:
+            prepare([broken])
+        except ValueError as err:
+            assert word in str(err), err
+            continue
+        raise AssertionError(f"accepted {broken}")
+
+
+def test_every_identity_resolves():
+    identities = json.loads((DATA / "seed" / "actor_identities.json").read_text(encoding="utf-8"))
+    with connect() as conn:
+        stored = {(c, h): name for c, h, name in conn.execute(
+            "SELECT i.channel, i.external_handle, a.full_name FROM actor_identities i "
+            "JOIN actors a ON a.id = i.actor_id")}
+    wrong = [i for i in identities if stored.get((i["channel"], i["external_handle"])) != i["actor_full_name"]]
+    assert len(identities) == 76 and not wrong, wrong
+
+
 def test_guard():
     times = [parse_ts(f"2026-11-0{d}T00:00:00Z") for d in (1, 2, 3)]
     links = [(1, 0), (2, 5), (0, 1), (1, 1), (2, -1)]  # only the first is valid

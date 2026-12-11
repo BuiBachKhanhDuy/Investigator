@@ -11,21 +11,23 @@ import json
 import os
 import re
 import time
+from datetime import date, datetime, timezone
+from difflib import SequenceMatcher
 from typing import Literal, Optional
 
-import requests
 from psycopg import RawCursor
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from db import DATA, ROOT, connect
-from embed import DIMS, MODEL as EMBED_MODEL, embed, query, to_pg
+from embed import DIMS, MODEL as EMBED_MODEL, embed, ollama_post, query, to_pg
 from run_investigation import embed_vocabulary, extract_tags
 
 MODEL = os.environ.get("INVESTIGATOR_MODEL", "qwen3:4b")
 OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
 NUM_CTX = 12288  # prompt + answer
 MAX_OUTPUT = 5000
+MAX_TIMELINE = 12
 VOCAB_CACHE = ROOT / ".vocab_cache"
 
 
@@ -93,7 +95,7 @@ Output:
 - causal_timeline: the events that form the causal chain of the escalated problem, oldest first. It must include every
   event that root_cause and communication_gaps rely on as a cause, failure or omission (for a missed commitment, the
   item where it was made or where the miss shows). Leave out anything that did not contribute to the escalated problem,
-  including unrelated technical issues and fixes, even if they appear in the evidence.
+  including unrelated technical issues and fixes, even if they appear in the evidence. At most 12 steps, one per event.
 - evidence_citations: for each key event a short quote copied character for character from its raw_content.
 - event_ref holds exactly one ref, such as "E3"."""
 
@@ -177,7 +179,8 @@ def resolve_aliases(report: dict, ids: dict[str, str]) -> tuple[dict, list[str]]
 
     def walk(node):
         if isinstance(node, dict):
-            out = {key: value if key == "verbatim_quote" else walk(value) for key, value in node.items()}
+            # quotes and ledger descriptions are stored text: an "E500" in them is not a reference
+            out = {key: value if key in ("verbatim_quote", "description") else walk(value) for key, value in node.items()}
             for key in ("event_ref", "evidence_ref"):
                 if key in node:
                     found = ALIAS.findall(node[key])
@@ -211,16 +214,105 @@ def unverified_quotes(report: dict, raws: dict[str, str]) -> list[str]:
     return bad
 
 
+def excerpt(raw: str, quote: str) -> str:
+    """The sentence of raw closest to quote, copied from raw itself. Quoted reply lines are someone else's words."""
+    sentences = [part.strip() for line in raw.splitlines() if not line.lstrip().startswith(">")
+                 for part in re.split(r"(?<=[.!?])\s+", line) if part.strip()]
+    candidates = [s for s in sentences if len(s) >= 25] or sentences  # skip greetings and sign-offs
+    return max(candidates, default="",
+               key=lambda s: SequenceMatcher(None, quote.lower(), s.lower(), autojunk=False).ratio())
+
+
+def guard_report(report: dict, rows: list[dict]) -> tuple[dict, dict]:
+    """Make the model's report safe to save: only refs that exist, only quotes that are really in the message,
+    and a short chronological timeline. Returns the new report and a record of everything that had to be changed."""
+    ids = {f"E{k}": str(r["event_id"]) for k, r in enumerate(rows, 1)}
+    raws = {f"E{k}": r["raw_content"] for k, r in enumerate(rows, 1)}
+    # a commitment row is dated by its due date; promised_at is the time of the message itself
+    times = {str(r["event_id"]): (r.get("promised_at") if r["source_channel"] == "COMMITMENT_TRACKER" else None)
+             or r["occurred_at"] for r in rows}
+    removed: set[str] = set()
+    log = {"quote_fallbacks": [], "dropped_citations": 0, "dropped_steps": 0, "duplicate_steps": 0, "capped_steps": 0,
+           "model_quotes": len(report["evidence_citations"])}
+
+    def known(text: str) -> list[str]:
+        refs = ALIAS.findall(text)
+        removed.update(a for a in refs if a not in ids)
+        return [a for a in refs if a in ids]
+
+    def clean(text: str) -> str:
+        def group(match: re.Match) -> str:
+            refs, good = ALIAS.findall(match[0]), known(match[0])
+            if len(good) == len(refs):
+                return match[0]
+            return f" [{', '.join(good)}]" if good else ""
+        text = re.sub(r"\s*\[[^\[\]]*\bE\d+\b[^\[\]]*\]", group, text)
+        # shortcut: a bare unknown "E500" is treated as a reference too; revisit if the data ever has such codes
+        return ALIAS.sub(lambda m: m[0] if known(m[0]) else "", text)
+
+    cause = report["root_cause"]
+    root = {"summary": clean(cause["summary"]),
+            "contributing_factors": [clean(x) for x in cause["contributing_factors"]],
+            "communication_gaps": [clean(x) for x in cause["communication_gaps"]],
+            "citations": list(dict.fromkeys(a for item in cause["citations"] for a in known(item)))}
+
+    citations = []
+    squash = lambda s: " ".join(s.split())
+    for c in report["evidence_citations"]:
+        refs, quote = known(c["event_ref"]), squash(c["verbatim_quote"])
+        if not refs:
+            log["dropped_citations"] += 1
+            continue
+        text = c["verbatim_quote"]
+        if not quote or quote not in squash(raws[refs[0]]):
+            log["quote_fallbacks"].append({"event_ref": refs[0], "model_quote": text})
+            text = excerpt(raws[refs[0]], quote)
+            if not text:
+                log["dropped_citations"] += 1
+                continue
+        citations.append({"event_ref": refs[0], "verbatim_quote": text})
+
+    steps = {}
+    for step in report["causal_timeline"]:
+        refs = known(step["event_ref"])
+        if not refs:
+            log["dropped_steps"] += 1
+        elif ids[refs[0]] in steps:
+            log["duplicate_steps"] += 1
+        else:
+            event = ids[refs[0]]
+            steps[event] = {"occurred_at": times[event].isoformat(), "event_ref": refs[0],  # date from the database
+                            "role_in_chain": clean(step["role_in_chain"]), "summary": clean(step["summary"])}
+    cited = {ids[a] for a in ALIAS.findall(json.dumps(root)) if a in ids}
+    keep = sorted(steps, key=lambda event: event not in cited)[:MAX_TIMELINE]  # events the root cause uses go first
+    log["capped_steps"] = len(steps) - len(keep)
+    timeline = [steps[event] for event in sorted(keep, key=times.get)]
+
+    log["removed_refs"] = sorted(removed)
+    return {"root_cause": root, "causal_timeline": timeline, "evidence_citations": citations}, log
+
+
+def reference_time(value: str | None) -> tuple[str, str]:
+    """YYYY-MM-DD, an ISO timestamp or None (today, UTC) -> (day for the report, timestamp for the SQL)."""
+    if not value:
+        value = datetime.now(timezone.utc).date().isoformat()
+    try:
+        if len(value) == 10:
+            return date.fromisoformat(value).isoformat(), value + "T23:59:59Z"
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as err:
+        raise ValueError(f"reference_date must be YYYY-MM-DD or an ISO timestamp, got {value!r}") from err
+    moment = moment.replace(tzinfo=moment.tzinfo or timezone.utc)
+    return moment.date().isoformat(), moment.isoformat()
+
+
 def chat(model: str, system: str, user: str, schema: dict) -> dict:
     """One structured Ollama chat call; raises instead of returning a cut-off or silently truncated answer."""
-    response = requests.post(OLLAMA_CHAT_URL, timeout=900, json={
+    body = ollama_post(OLLAMA_CHAT_URL, {
         "model": model, "stream": False, "think": False, "format": schema,
         "truncate": False, "shift": False,  # a prompt that does not fit must fail, not lose its oldest evidence
         "options": {"temperature": 0, "num_ctx": NUM_CTX, "num_predict": MAX_OUTPUT},
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
-    if not response.ok:
-        raise RuntimeError(f"Ollama {response.status_code}: {response.text[:300]}")
-    body = response.json()
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}, 900)
     if body.get("done_reason") == "length":
         raise RuntimeError(f"answer cut off after {body.get('eval_count')} tokens (num_ctx {NUM_CTX})")
     return body
@@ -233,9 +325,10 @@ def call_llm(system: str, user: str) -> tuple[Report, dict]:
     return Report.model_validate_json(body["message"]["content"]), stats
 
 
-def investigate(conn, project_code: str, complaint_text: str, reference_date: str) -> dict:
+def investigate(conn, project_code: str, complaint_text: str, reference_date: str | None = None) -> dict:
     """Run one investigation, insert the escalations row (status INVESTIGATING) and return it."""
     start = time.perf_counter()
+    reference_date, reference_at = reference_time(reference_date)
     found = conn.execute("SELECT id FROM projects WHERE project_code = %s", (project_code,)).fetchone()
     if not found:
         raise ValueError(f"unknown project {project_code}")
@@ -250,11 +343,9 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
 
     cursor = RawCursor(conn)
     cursor.execute((ROOT / "investigate_cte.sql").read_text(encoding="utf-8"),
-                   [project, to_pg(vector), tags, reference_date + "T23:59:59Z"])
+                   [project, to_pg(vector), tags, reference_at])
     names = [column.name for column in cursor.description]
     rows = [dict(zip(names, row)) for row in cursor.fetchall()]
-    if not rows:
-        raise ValueError(f"no evidence retrieved for {project_code}")
     tracked = [r["event_id"] for r in rows if r["source_channel"] == "COMMITMENT_TRACKER"]
     promised = dict(conn.execute("SELECT id, occurred_at FROM events WHERE id = ANY(%s)", (tracked,)).fetchall())
     for r in rows:
@@ -262,19 +353,31 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     retrieved = time.perf_counter()
 
     context, ids, raws = format_context(rows, reference_date)
-    user = f"REFERENCE DATE: {reference_date}\n\nCOMPLAINT\n{complaint_text}\n\nEVIDENCE\n{context}"
-    answer, stats = call_llm(SYSTEM_PROMPT, user)
-    report = answer.model_dump()
+    if rows:
+        user = f"REFERENCE DATE: {reference_date}\n\nCOMPLAINT\n{complaint_text}\n\nEVIDENCE\n{context}"
+        answer, stats = call_llm(SYSTEM_PROMPT, user)
+        draft = answer.model_dump()
+    else:  # nothing to reason about: asking a model would only invite invention
+        stats = {"load_s": 0, "prompt_tokens": 0, "output_tokens": 0}
+        draft = {"root_cause": {"summary": "No evidence was retrieved for this project, so the complaint can be "
+                                           "neither confirmed nor refuted.", "contributing_factors": [],
+                                "communication_gaps": [], "citations": []},
+                 "causal_timeline": [], "evidence_citations": []}
+    report, changes = guard_report(draft, rows)
     report["promises_ledger"] = build_ledger(rows, reference_date)
     answered = time.perf_counter()
 
     report, unmapped = resolve_aliases(report, ids)
     report["unverified_quotes"] = unverified_quotes(report, raws)
+    stray = set(report["alias_map"].values()) - {str(r["event_id"]) for r in rows}
+    if unmapped or report["unverified_quotes"] or stray:  # the guard has a hole: save nothing
+        raise RuntimeError(f"citation guard failed: unmapped {unmapped}, quotes {report['unverified_quotes']}, "
+                           f"events outside the context {sorted(stray)}")
     # filtered_events_count = distinct events sent to the LLM; one event can appear as several [Ek] rows
     filtered = len(set(ids.values()))
     latency = {"embedding_s": embedded - start, "sql_s": retrieved - embedded, "llm_s": answered - retrieved,
                "total_s": answered - start}
-    report["meta"] = {"model": MODEL, "context_items": len(rows), "llm": stats,
+    report["meta"] = {"model": MODEL, "context_items": len(rows), "llm": stats, "guard": changes,
                       "latency": {k: round(v, 2) for k, v in latency.items()}}
     filters = {"project_code": project_code, "reference_date": reference_date, "tags": tags}
     escalation_id, = conn.execute(
@@ -296,7 +399,7 @@ def main() -> None:
         parser.error(f"no escalation for {args.project}")
     with connect() as conn:
         for esc in escalations:
-            result = investigate(conn, esc["project_code"], esc["complaint_text"], esc["reference_date"])
+            result = investigate(conn, esc["project_code"], esc["complaint_text"], esc.get("reference_date"))
             report = result["report"]
             latency = report["meta"]["latency"]
             print(f"\n===== {esc['project_code']}  escalation {result['id']}  ({MODEL})")
@@ -311,8 +414,10 @@ def main() -> None:
                 if section != "root_cause":  # ids are in the database; keep the console readable
                     body = [{k: v for k, v in item.items() if k != "event_id"} for item in body]
                 print(f"--- {section}\n{json.dumps(body, indent=1, ensure_ascii=False)}")
-            print(f"unmapped refs: {report['unmapped_refs'] or 'none'}; "
-                  f"quotes not found verbatim: {report['unverified_quotes'] or 'none'}")
+            changes = report["meta"]["guard"]
+            print(f"guard: removed refs {changes['removed_refs'] or 'none'}; quotes replaced "
+                  f"{len(changes['quote_fallbacks'])}/{changes['model_quotes']}; timeline dropped "
+                  f"{changes['dropped_steps']}, duplicates {changes['duplicate_steps']}, capped {changes['capped_steps']}")
 
 
 if __name__ == "__main__":
