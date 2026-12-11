@@ -1,10 +1,12 @@
 """Offline checks for eval_investigation.py scoring: no model or DB calls, synthetic data only."""
+import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from eval_investigation import cited_fixtures, citation_scores, flags, report_refs  # noqa: E402
+import eval_investigation  # noqa: E402
+from eval_investigation import cited_fixtures, citation_scores, flags, judge, proven, report_refs  # noqa: E402
 
 REPORT = {
     "root_cause": {"summary": "Failed [E1], see [E2].", "citations": ["E9"]},
@@ -33,6 +35,33 @@ def test_fixtures_and_flags():
     verdicts = [{"id": "M1", "verdict": "YES"}, {"id": "H:x", "verdict": "PARTIAL"}, {"id": "F1", "verdict": "NO"}]
     assert flags({"verdicts": verdicts, "red_cited": []}) == "must_not 1Y/0P; herring 0Y/1P"
     assert flags({"verdicts": [], "red_cited": []}) == "none"
+
+
+def test_judge_falls_back_to_single_checks():
+    checks = [{"id": "F1", "kind": "finding", "text": "a"}, {"id": "M1", "kind": "forbidden", "text": "b"}]
+    sizes = []
+
+    def fake_chat(model, system, user, schema):
+        asked = json.loads(user.split("CHECKS\n")[1].split("\n\nREPORT")[0])
+        sizes.append(len(asked))
+        answer = {"id": "wrong", "verdict": "YES", "report_quote": "made up", "reason": "r"}
+        return {"message": {"content": json.dumps([answer])}}
+
+    real, eval_investigation.inv.chat = eval_investigation.inv.chat, fake_chat
+    try:
+        got = judge(checks, REPORT)
+    finally:
+        eval_investigation.inv.chat = real
+    assert sizes == [2, 1, 1] and [v["id"] for v in got] == ["F1", "M1"]
+    assert not any(v["quote_found"] for v in got)
+
+
+def test_unproven_finding():
+    v = {"id": "F1", "verdict": "YES", "report_quote": "made up", "quote_found": False}
+    assert proven(v)["verdict"] == "UNPROVEN"
+    assert proven({**v, "report_quote": "", "quote_found": True})["verdict"] == "UNPROVEN"
+    assert proven({**v, "quote_found": True})["verdict"] == "YES"
+    assert proven({**v, "verdict": "NO"})["verdict"] == "NO" and proven({**v, "id": "M1"})["verdict"] == "YES"
 
 
 if __name__ == "__main__":

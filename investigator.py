@@ -1,7 +1,7 @@
 """Investigator Agent (Step 4): complaint -> filtered context -> cited four-section report in `escalations`.
 
 python investigator.py [--project INV-001]   # runs the primary complaint_text of queries/escalations.json
-Reads no seed events or evaluation labels. Model: env INVESTIGATOR_MODEL (Gemini).
+Reads no seed events or evaluation labels. Runs on local Ollama only. Model: env INVESTIGATOR_MODEL.
 """
 from __future__ import annotations
 
@@ -13,15 +13,19 @@ import re
 import time
 from typing import Literal, Optional
 
+import requests
 from psycopg import RawCursor
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from db import DATA, ENV, ROOT, connect
+from db import DATA, ROOT, connect
 from embed import DIMS, MODEL as EMBED_MODEL, embed, query, to_pg
 from run_investigation import embed_vocabulary, extract_tags
 
-MODEL = os.environ.get("INVESTIGATOR_MODEL", "gemini-3.5-flash")
+MODEL = os.environ.get("INVESTIGATOR_MODEL", "qwen3:4b")
+OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
+NUM_CTX = 12288  # prompt + answer
+MAX_OUTPUT = 5000
 VOCAB_CACHE = ROOT / ".vocab_cache"
 
 
@@ -62,7 +66,8 @@ class Report(BaseModel):
 
 
 SYSTEM_PROMPT = """You investigate a client escalation about a software project. The only facts that exist for you
-are the evidence items [E1]..[En] in the user message.
+are the evidence items [E1]..[En] in the user message. Each item is a header line "[Ek] time | channel | type | actor"
+followed by the message text; "message: see [Ek]" points at the item that holds the text.
 
 Closed world:
 - Base every finding strictly on those items. Never invent or assume actors, intent, motives, causes or dates that the
@@ -106,25 +111,36 @@ Output:
 
 
 def format_context(rows: list[dict], reference_date: str) -> tuple[str, dict[str, str], dict[str, str]]:
-    """rows -> (prompt text, alias->event_id, alias->raw_content), aliases in row order."""
+    """rows -> (prompt text, alias->event_id, alias->raw_content), aliases in row order.
+
+    A commitment or silence-gap row repeats a message; it points at that message's own [Ek] instead.
+    """
+    derived = lambda r: r["source_channel"] == "COMMITMENT_TRACKER" or r["finding_type"].startswith("SILENCE_GAP")
+    message_alias: dict = {}
+    for k, r in enumerate(rows, 1):
+        if not derived(r):
+            message_alias.setdefault(r["event_id"], f"E{k}")
     blocks, ids, raws = [], {}, {}
     for k, r in enumerate(rows, 1):
         alias = f"E{k}"
         ids[alias], raws[alias] = str(r["event_id"]), r["raw_content"]
         actor = f"{r['actor_name'] or 'unknown'} ({r['actor_role'] or 'unknown'})"
-        fields = {"occurred_at": r["occurred_at"].isoformat(), "source_channel": r["source_channel"],
-                  "event_type": r["event_type"], "finding_type": r["finding_type"], "actor": actor,
-                  "metric_detail": r["metric_detail"], "summary": r["summary"]}
         if r["source_channel"] == "COMMITMENT_TRACKER":  # occurred_at/event_type carry due date and status here
-            promised_at = r.get("promised_at")
             due = re.match(r"Due: (\S+)", r["metric_detail"]).group(1)
-            fields = {"source_channel": r["source_channel"], "finding_type": r["finding_type"],
-                      "status": r["event_type"], "promised_at": promised_at.isoformat() if promised_at else None,
-                      "due_date": None if due == "N/A" else due,
-                      "reference_date": reference_date, "promised_by": actor,
-                      "metric_detail": r["metric_detail"], "summary": r["summary"]}
-        lines = [f"{name}: {value}" for name, value in fields.items()]
-        blocks.append("\n".join([f"[{alias}]", *lines, "raw_content:", '"""', r["raw_content"], '"""']))
+            made = r.get("promised_at")
+            header = [r["source_channel"], f"status {r['event_type']}",
+                      f"promised_at {made:%Y-%m-%d}" if made else "promised_at unknown",
+                      f"due_date {'none' if due == 'N/A' else due}", f"promised_by {actor}", r["summary"]]
+        else:
+            header = [f"{r['occurred_at']:%Y-%m-%d %H:%M}", r["source_channel"], r["event_type"], actor]
+            if r["finding_type"].startswith("SILENCE_GAP"):
+                header.append(r["metric_detail"])
+        line = f"[{alias}] " + " | ".join(header)
+        message = message_alias.get(r["event_id"])
+        if derived(r) and message:
+            blocks.append(f"{line} | message: see [{message}]")
+        else:
+            blocks.append(f"{line}\n{r['raw_content']}")
     return "\n\n".join(blocks), ids, raws
 
 
@@ -186,23 +202,26 @@ def unverified_quotes(report: dict, raws: dict[str, str]) -> list[str]:
     return bad
 
 
-def call_llm(system: str, user: str) -> Report:
-    from google import genai
-    from google.genai import errors
-    client = genai.Client(api_key=ENV["Gemini_API_KEY"])
-    config = {"system_instruction": system, "temperature": 0,
-              "response_mime_type": "application/json", "response_schema": Report}
-    if MODEL.startswith("gemini-3"):  # default thinking took 36-150s per report, far over the latency target
-        config["thinking_config"] = {"thinking_level": "low"}
-    for attempt in range(1, 4):
-        try:
-            text = client.models.generate_content(model=MODEL, contents=user, config=config).text
-            return Report.model_validate_json(text or "")
-        except errors.APIError as err:
-            if err.code not in (429, 500, 503) or attempt == 3:
-                raise
-            print(f"  Gemini {err.code}, retry in {5 * attempt}s")
-            time.sleep(5 * attempt)  # shows up in the llm latency, as it should
+def chat(model: str, system: str, user: str, schema: dict) -> dict:
+    """One structured Ollama chat call; raises instead of returning a cut-off or silently truncated answer."""
+    response = requests.post(OLLAMA_CHAT_URL, timeout=900, json={
+        "model": model, "stream": False, "think": False, "format": schema,
+        "truncate": False, "shift": False,  # a prompt that does not fit must fail, not lose its oldest evidence
+        "options": {"temperature": 0, "num_ctx": NUM_CTX, "num_predict": MAX_OUTPUT},
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+    if not response.ok:
+        raise RuntimeError(f"Ollama {response.status_code}: {response.text[:300]}")
+    body = response.json()
+    if body.get("done_reason") == "length":
+        raise RuntimeError(f"answer cut off after {body.get('eval_count')} tokens (num_ctx {NUM_CTX})")
+    return body
+
+
+def call_llm(system: str, user: str) -> tuple[Report, dict]:
+    body = chat(MODEL, system, user, Report.model_json_schema())
+    stats = {"load_s": round(body.get("load_duration", 0) / 1e9, 2),
+             "prompt_tokens": body.get("prompt_eval_count"), "output_tokens": body.get("eval_count")}
+    return Report.model_validate_json(body["message"]["content"]), stats
 
 
 def investigate(conn, project_code: str, complaint_text: str, reference_date: str) -> dict:
@@ -216,7 +235,7 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     vocabulary = [r[0] for r in conn.execute(
         "SELECT DISTINCT unnest(tags) FROM events WHERE project_id = %s AND NOT is_noise ORDER BY 1", (project,))]
     vocab_vecs = cached_vocabulary(project_code, vocabulary)
-    vector = embed([query(complaint_text)])[0]
+    vector = embed([query(complaint_text)], keep_alive=0)[0]  # leaves the GPU to the chat model
     tags = extract_tags(complaint_text, vector, vocab_vecs)
     embedded = time.perf_counter()
 
@@ -235,7 +254,8 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
 
     context, ids, raws = format_context(rows, reference_date)
     user = f"REFERENCE DATE: {reference_date}\n\nCOMPLAINT\n{complaint_text}\n\nEVIDENCE\n{context}"
-    report = call_llm(SYSTEM_PROMPT, user).model_dump()
+    answer, stats = call_llm(SYSTEM_PROMPT, user)
+    report = answer.model_dump()
     answered = time.perf_counter()
 
     report, unmapped = resolve_aliases(report, ids)
@@ -247,7 +267,7 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     filtered = len(set(ids.values()))
     latency = {"embedding_s": embedded - start, "sql_s": retrieved - embedded, "llm_s": answered - retrieved,
                "total_s": answered - start}
-    report["meta"] = {"model": MODEL, "context_items": len(rows),
+    report["meta"] = {"model": MODEL, "context_items": len(rows), "llm": stats,
                       "latency": {k: round(v, 2) for k, v in latency.items()}}
     filters = {"project_code": project_code, "reference_date": reference_date, "tags": tags}
     escalation_id, = conn.execute(
@@ -268,7 +288,6 @@ def main() -> None:
     if not escalations:
         parser.error(f"no escalation for {args.project}")
     with connect() as conn:
-        embed(["warm up"])  # loading the Ollama model is not read-path latency
         for esc in escalations:
             result = investigate(conn, esc["project_code"], esc["complaint_text"], esc["reference_date"])
             report = result["report"]

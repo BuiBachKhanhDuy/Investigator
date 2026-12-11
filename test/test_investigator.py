@@ -38,14 +38,20 @@ def test_format_context():
     first = row()
     made = datetime(2029, 12, 30, tzinfo=timezone.utc)
     rows = [first, {**tracker("2030-01-05"), "promised_at": made}, tracker("N/A", "KEPT"), row(event_id=first["event_id"], actor_name=None)]
+    gap = row(event_id=first["event_id"], finding_type="SILENCE_GAP_48H", metric_detail="Silent gap of 50.0h")
+    lone = tracker("2030-01-05")  # its message is not retrieved on its own, so it must carry the text itself
+    rows += [gap, lone]
     text, ids, raws = format_context(rows, "2030-02-01")
-    assert list(ids) == list(raws) == ["E1", "E2", "E3", "E4"]
+    assert list(ids) == list(raws) == ["E1", "E2", "E3", "E4", "E5", "E6"]
     assert ids["E1"] == str(first["event_id"]) == ids["E4"] and raws["E1"] == first["raw_content"]
     blocks = text.split("\n\n")
-    assert blocks[0].startswith("[E1]\noccurred_at: 2030-01-02") and "actor: A (DEV)" in blocks[0]
-    assert "status: PENDING\npromised_at: 2029-12-30T00:00:00+00:00\ndue_date: 2030-01-05\nreference_date: 2030-02-01" in blocks[1]
-    assert "occurred_at" not in blocks[1] and "due_date: None" in blocks[2]
-    assert "actor: unknown (DEV)" in blocks[3]
+    assert blocks[0] == "[E1] 2030-01-02 00:00 | EMAIL | BLOCKER | A (DEV)\n" + first["raw_content"]
+    assert "status PENDING | promised_at 2029-12-30 | due_date 2030-01-05 | promised_by A (DEV)" in blocks[1]
+    assert "due_date none" in blocks[2] and "unknown (DEV)" in blocks[3]
+    assert blocks[4].endswith("Silent gap of 50.0h | message: see [E1]") and raws["E5"] == gap["raw_content"]
+    assert blocks[5].endswith(lone["raw_content"])
+    shared = [first, {**tracker("2030-01-05"), "event_id": first["event_id"]}]
+    assert format_context(shared, "2030-02-01")[0].endswith("| message: see [E1]")
 
 
 def test_schema():

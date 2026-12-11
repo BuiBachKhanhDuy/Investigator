@@ -1,31 +1,30 @@
 """Step 5: run all 9 escalation queries through investigator.py and score them against ground truth (evaluation only).
 
 python eval_investigation.py             # 9 investigations + judge, saved to eval_runs.json
-python eval_investigation.py --resume    # only what eval_runs.json is still missing (quota or network failures)
+python eval_investigation.py --resume    # only what eval_runs.json is still missing (after a failed run)
 python eval_investigation.py --rescore   # re-print the tables from eval_runs.json, no model calls
 The escalations rows the runs insert are deleted again. investigator.py never sees the labels or the judge.
+Everything runs on local Ollama; env JUDGE_MODEL picks the judge (default: the same model as the investigator).
 """
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
 import json
 import os
 import re
 import sys
-import time
 from typing import Literal
 
+import requests
 from pydantic import BaseModel, TypeAdapter
 
 import eval_ingestion
 import investigator as inv
-from db import DATA, ENV, ROOT, connect
-from embed import embed
+from db import DATA, ROOT, connect
+from embed import MODEL as TOKENIZER_MODEL, OLLAMA_URL as EMBED_URL
 
 RUNS = ROOT / "eval_runs.json"
-JUDGE_MODEL = os.environ.get("JUDGE_MODEL", "gemini-3.8-flash")  # deliberately not the investigator's model
+JUDGE_MODEL = os.environ.get("JUDGE_MODEL", inv.MODEL)
 SECTIONS = ("root_cause", "promises_ledger", "causal_timeline", "evidence_citations")
 
 
@@ -99,17 +98,15 @@ def capture_run(conn, esc: dict, label: str, text: str) -> dict:
         return real_llm(system, user)
 
     inv.format_context, inv.call_llm = format_context, call_llm
-    log = io.StringIO()
     try:
-        with contextlib.redirect_stdout(log):
-            result = inv.investigate(conn, esc["project_code"], text, esc["reference_date"])
+        result = inv.investigate(conn, esc["project_code"], text, esc["reference_date"])
     finally:
         inv.format_context, inv.call_llm = real_format, real_llm
     conn.execute("DELETE FROM escalations WHERE id = %s", (result["id"],))
     conn.commit()
     return {"project_code": esc["project_code"], "label": label, "text": text, **seen,
             "total": result["total_events_in_project"], "filtered": result["filtered_events_count"],
-            "report": result["report"], "retried": "retry in" in log.getvalue()}
+            "report": result["report"]}
 
 
 def checks_for(case: dict, raw_by_fixture: dict[str, str]) -> list[dict]:
@@ -119,33 +116,41 @@ def checks_for(case: dict, raw_by_fixture: dict[str, str]) -> list[dict]:
                for f in case["red_herring_fixture_ids"]])
 
 
-def judge(client, checks: list[dict], report: dict) -> list[dict]:
+def count_tokens(text: str) -> int:
+    """Exact Qwen3 token count: the local embedding model shares the chat model's tokenizer and reports it."""
+    response = requests.post(EMBED_URL, timeout=300, json={
+        "model": TOKENIZER_MODEL, "input": text, "truncate": False, "options": {"num_ctx": 24576}})
+    response.raise_for_status()
+    return response.json()["prompt_eval_count"]
+
+
+def judge(checks: list[dict], report: dict) -> list[dict]:
     shown = json.dumps({name: report[name] for name in SECTIONS[:3]}, ensure_ascii=False)
-    for attempt in range(1, 6):
-        try:
-            text = client.models.generate_content(
-                model=JUDGE_MODEL, contents=f"CHECKS\n{json.dumps(checks, ensure_ascii=False)}\n\nREPORT\n{shown}",
-                config={"system_instruction": JUDGE_PROMPT, "temperature": 0,
-                        "response_mime_type": "application/json", "response_schema": list[Verdict]}).text
-            verdicts = [v.model_dump() for v in TypeAdapter(list[Verdict]).validate_json(text or "")]
-            if {v["id"] for v in verdicts} != {c["id"] for c in checks}:
-                raise ValueError("judge skipped or invented a check")
-            squash = lambda s: " ".join(s.replace('\\"', '"').split())
-            for v in verdicts:  # a quote the judge made up must not pass as evidence
-                v["quote_found"] = not v["report_quote"] or squash(v["report_quote"]) in squash(shown)
-            return verdicts
-        except Exception as err:  # offline evaluation: retry anything but a spent daily quota, then fail loudly
-            if attempt == 5 or "PerDay" in str(err):
-                raise
-            print(f"  judge retry {attempt}: {str(err)[:80]}")
-            time.sleep(15 * attempt)
+    adapter = TypeAdapter(list[Verdict])
+
+    def ask(batch: list[dict]) -> list[dict]:
+        body = inv.chat(JUDGE_MODEL, JUDGE_PROMPT,
+                        f"CHECKS\n{json.dumps(batch, ensure_ascii=False)}\n\nREPORT\n{shown}", adapter.json_schema())
+        return [v.model_dump() for v in adapter.validate_json(body["message"]["content"])]
+
+    verdicts = ask(checks)
+    if sorted(v["id"] for v in verdicts) != sorted(c["id"] for c in checks):
+        # a small model can skip or rename ids in a batch; one check at a time, the id is ours
+        print("  judge batch incomplete, asking one check at a time")
+        verdicts = []
+        for check in checks:
+            answer = ask([check])
+            if not answer:
+                raise RuntimeError(f"judge gave no verdict for {check['id']}")
+            verdicts.append({**answer[0], "id": check["id"]})
+    squash = lambda s: " ".join(s.replace('\\"', '"').split())
+    for v in verdicts:  # a quote the judge made up must not pass as evidence
+        v["quote_found"] = not v["report_quote"] or squash(v["report_quote"]) in squash(shown)
+    return verdicts
 
 
 def run_all(truth: dict, raw_by_fixture: dict[str, str], resume: bool) -> list[dict]:
-    """Investigate first and save each run at once, then judge: a judge failure never costs an investigation."""
-    from google import genai
-    client = genai.Client(api_key=ENV["Gemini_API_KEY"])
-    count = lambda s: client.models.count_tokens(model=inv.MODEL, contents=s).total_tokens
+    """Investigate, then count tokens, then judge; saved after every step so a failure costs nothing done before."""
     escalations = json.loads((DATA / "queries" / "escalations.json").read_text(encoding="utf-8"))
     runs = json.loads(RUNS.read_text(encoding="utf-8")) if resume and RUNS.exists() else []
     done = {(r["project_code"], r["label"]) for r in runs}
@@ -155,45 +160,48 @@ def run_all(truth: dict, raw_by_fixture: dict[str, str], resume: bool) -> list[d
                                 *((f"variant{i}", t) for i, t in enumerate(esc["client_vocabulary_variants"], 1))]
             if (esc["project_code"], label) not in done]
     with connect() as conn:
-        if todo:
-            embed(["warm up"])
         for esc, label, text in todo:
             print(f"running {esc['project_code']} {label} ...", flush=True)
-            for attempt in range(1, 4):
-                try:
-                    run = capture_run(conn, esc, label, text)
-                    break
-                except Exception as err:
-                    conn.rollback()
-                    if attempt == 3 or "PerDay" in str(err):
-                        raise
-                    print(f"  retry {attempt}: {str(err)[:100]}")
-                    time.sleep(30 * attempt)
-            # baseline: the same system prompt and complaint, with every project event dumped instead
-            everything = "\n\n".join(r[0] for r in conn.execute(
-                "SELECT '[' || e.occurred_at || ' ' || e.source_channel || ' ' || coalesce(a.full_name, '?') "
-                "|| E']\\n' || e.raw_content FROM events e JOIN projects p ON p.id = e.project_id "
-                "LEFT JOIN actors a ON a.id = e.actor_id WHERE p.project_code = %s ORDER BY e.occurred_at",
-                (esc["project_code"],)))
-            head = run["prompt"].split("\nEVIDENCE\n")[0]
-            run["tokens_filtered"] = count(run["prompt"])
-            run["tokens_all"] = count(f"{head}\nEVIDENCE\n{everything}")
-            # message text alone, without the per-item metadata the prompt wraps around it
+            try:
+                runs.append(capture_run(conn, esc, label, text))
+                save()
+            except Exception as err:  # one bad answer must not stop the other eight; --resume retries it
+                conn.rollback()
+                print(f"  FAILED: {str(err)[:300]}")
+        for run in runs:
+            if "tokens_all" in run:
+                continue
             text_of = dict(conn.execute(
                 "SELECT e.id::text, e.raw_content FROM events e JOIN projects p ON p.id = e.project_id "
-                "WHERE p.project_code = %s", (esc["project_code"],)).fetchall())
-            run["text_all"] = count("\n\n".join(text_of.values()))
-            run["text_sent"] = count("\n\n".join(text_of[i] for i in sorted(set(run["ids"].values()))))
-            runs.append(run)
+                "WHERE p.project_code = %s", (run["project_code"],)).fetchall())
+            # baseline: the same system prompt and complaint, with every project event dumped instead
+            everything = "\n\n".join(r[0] for r in conn.execute(
+                "SELECT '[' || to_char(e.occurred_at, 'YYYY-MM-DD HH24:MI') || ' ' || e.source_channel || ' ' "
+                "|| coalesce(a.full_name, '?') || E']\\n' || e.raw_content FROM events e "
+                "JOIN projects p ON p.id = e.project_id LEFT JOIN actors a ON a.id = e.actor_id "
+                "WHERE p.project_code = %s ORDER BY e.occurred_at", (run["project_code"],)))
+            head = run["prompt"].split("\nEVIDENCE\n")[0]
+            run["tokens_filtered"] = count_tokens(run["prompt"])
+            run["tokens_all"] = count_tokens(f"{head}\nEVIDENCE\n{everything}")
+            run["text_all"] = count_tokens("\n\n".join(text_of.values()))
+            run["text_sent"] = count_tokens("\n\n".join(text_of[i] for i in sorted(set(run["ids"].values()))))
             save()
     for run in runs:
         if run.get("judge") != JUDGE_MODEL:  # one judge for all nine, so verdicts are comparable
             print(f"judging {run['project_code']} {run['label']} ...", flush=True)
-            run["verdicts"] = judge(client, checks_for(truth[run["project_code"]], raw_by_fixture), run["report"])
+            run["verdicts"] = judge(checks_for(truth[run["project_code"]], raw_by_fixture), run["report"])
             run["judge"] = JUDGE_MODEL
             save()
     order = [e["project_code"] for e in escalations]
     return sorted(runs, key=lambda r: (order.index(r["project_code"]), r["label"] != "primary", r["label"]))
+
+
+def proven(verdict: dict) -> dict:
+    """A finding the judge calls covered must be backed by a sentence that really is in the report."""
+    backed = verdict["report_quote"] and verdict["quote_found"]
+    if verdict["id"].startswith("F") and verdict["verdict"] != "NO" and not backed:
+        return {**verdict, "verdict": "UNPROVEN"}
+    return verdict
 
 
 def score(run: dict, case: dict, fixtures: dict[str, str]) -> dict:
@@ -210,7 +218,7 @@ def score(run: dict, case: dict, fixtures: dict[str, str]) -> dict:
     return {
         **citation_scores(report, ids, set(fixtures)),
         "query": f"{run['project_code']} {run['label']}",
-        "retried": run.get("retried", False),
+        "load_s": report["meta"]["llm"]["load_s"],
         "retrieval_s": latency["embedding_s"] + latency["sql_s"], "llm_s": latency["llm_s"], "total_s": latency["total_s"],
         "total": run["total"], "filtered": run["filtered"],
         "noise_reduction": pct(run["total"] - run["filtered"], run["total"]),
@@ -226,7 +234,7 @@ def score(run: dict, case: dict, fixtures: dict[str, str]) -> dict:
         "signal_in_context": len(in_context & set(case["expected_signal_fixture_ids"])), "context_events": len(in_context),
         "red_cited": sorted(set(case["red_herring_fixture_ids"]) & cited_fixtures(causal, ids, fixtures)),
         "commitments": len(status), "ledger_ok": len(matched), "ledger_extra": len(set(ledger) - set(status)),
-        "verdicts": run["verdicts"],
+        "verdicts": [proven(v) for v in run["verdicts"]],
     }
 
 
@@ -246,19 +254,17 @@ def flags(s: dict) -> str:
 def print_report(runs: list[dict], truth: dict, fixtures: dict[str, str]) -> None:
     scores = [score(r, truth[r["project_code"]], fixtures) for r in runs]
     print("\n## 1. Per query")
-    print("| Query | Retrieval / LLM / total s | Noise red. % | Token sav. % | Citation acc. % | Key evidence cited "
-          "(causal) | Findings Y/P/N | Ledger | must_not / red_herring |")
+    print("| Query | Retrieval / LLM (of which model load) / total s | Noise red. % | Token sav. % | Citation acc. % | Key evidence cited "
+          "(causal) | Findings Y/P/N/unproven | Ledger | must_not / red_herring |")
     print("|---|---|---|---|---|---|---|---|---|")
     for s in scores:
         v = s["verdicts"]
-        print(f"| {s['query']} | {s['retrieval_s']:.1f} / {s['llm_s']:.1f} / {s['total_s']:.1f}{' *' if s['retried'] else ''} | "
+        print(f"| {s['query']} | {s['retrieval_s']:.1f} / {s['llm_s']:.1f} ({s['load_s']:.1f}) / {s['total_s']:.1f} | "
               f"{s['noise_reduction']:.1f} | {s['token_savings']:.1f} | {pct(s['accurate'], s['refs']):.1f} | "
               f"{len(s['key_cited'])}/{s['key']} ({len(s['key_causal'])}) | "
-              f"{count(v, 'F', 'YES')}/{count(v, 'F', 'PARTIAL')}/{count(v, 'F', 'NO')} | "
+              f"{count(v, 'F', 'YES')}/{count(v, 'F', 'PARTIAL')}/{count(v, 'F', 'NO')}/{count(v, 'F', 'UNPROVEN')} | "
               f"{s['ledger_ok']}/{s['commitments']} (+{s['ledger_extra']}) | {flags(s)} |")
 
-    if any(s["retried"] for s in scores):
-        print("\n* the model call was retried after a provider error; the wait is part of that latency")
     print("\n## 2. Aggregates (per case = 3 queries; overall = 9)")
     groups = [(code, [s for s in scores if s["query"].startswith(code)]) for code in truth] + [("OVERALL", scores)]
     for name, group in groups:
@@ -283,14 +289,14 @@ def print_report(runs: list[dict], truth: dict, fixtures: dict[str, str]) -> Non
         print(f"  key evidence      cited {total('key_cited')}/{total('key')}, in root cause or timeline "
               f"{total('key_causal')}/{total('key')}")
         print(f"  expected findings {count(verdicts, 'F', 'YES')} yes, {count(verdicts, 'F', 'PARTIAL')} partial, "
-              f"{count(verdicts, 'F', 'NO')} no of {n('F')}")
+              f"{count(verdicts, 'F', 'NO')} no, {count(verdicts, 'F', 'UNPROVEN')} unproven (judge quote not in report) of {n('F')}")
         print(f"  must_not_conclude {count(verdicts, 'M', 'YES')} violated, {count(verdicts, 'M', 'PARTIAL')} borderline "
               f"of {n('M')};  red herring blamed {count(verdicts, 'H', 'YES')}, borderline "
               f"{count(verdicts, 'H', 'PARTIAL')} of {n('H')}")
         print(f"  ledger            status+overdue correct {total('ledger_ok')}/{total('commitments')}, "
               f"extra entries {total('ledger_extra')}")
         times = sorted(s["total_s"] for s in group)
-        print(f"  latency           retrieval {mean('retrieval_s'):.1f}s + LLM {mean('llm_s'):.1f}s = "
+        print(f"  latency           retrieval {mean('retrieval_s'):.1f}s + LLM {mean('llm_s'):.1f}s (model load {mean('load_s'):.1f}s) = "
               f"{mean('total_s'):.1f}s mean (min {times[0]:.1f}, max {times[-1]:.1f}; under 10s: "
               f"{sum(t < 10 for t in times)}/{len(times)})")
 

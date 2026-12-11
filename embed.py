@@ -28,10 +28,11 @@ def query(text: str) -> str:
     return f"Instruct: Given an investigation query, retrieve relevant event logs and messages\nQuery: {text}"
 
 
-def embed(texts: list[str]) -> list[list[float]]:
+def embed(texts: list[str], keep_alive: int = -1) -> list[list[float]]:
+    """keep_alive=0 unloads the model right after answering, to free the GPU for a chat model."""
     resp = requests.post(
         OLLAMA_URL,
-        json={"model": MODEL, "input": texts, "dimensions": DIMS, "keep_alive": -1},
+        json={"model": MODEL, "input": texts, "dimensions": DIMS, "keep_alive": keep_alive},
         timeout=300,
     )
     resp.raise_for_status()
