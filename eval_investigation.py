@@ -26,6 +26,7 @@ from embed import MODEL as TOKENIZER_MODEL, OLLAMA_URL as EMBED_URL
 RUNS = ROOT / "eval_runs.json"
 JUDGE_MODEL = os.environ.get("JUDGE_MODEL", inv.MODEL)
 SECTIONS = ("root_cause", "promises_ledger", "causal_timeline", "evidence_citations")
+MODEL_SECTIONS = ("root_cause", "causal_timeline", "evidence_citations")
 
 
 class Verdict(BaseModel):
@@ -52,7 +53,7 @@ def pct(n: int, d: int) -> float:
 
 
 def report_refs(report: dict) -> list[str]:
-    """Every [Ek] occurrence in the four sections, quotes excluded (they are raw text, not references)."""
+    """Every [Ek] the model wrote. Quotes are raw text, and the ledger is built by code: neither counts."""
     found = []
 
     def walk(node, key=""):
@@ -65,7 +66,7 @@ def report_refs(report: dict) -> list[str]:
         elif isinstance(node, str) and key not in ("verbatim_quote", "event_id"):
             found.extend(inv.ALIAS.findall(node))
 
-    walk({name: report[name] for name in SECTIONS})
+    walk({name: report[name] for name in MODEL_SECTIONS})
     return found
 
 
@@ -226,9 +227,9 @@ def score(run: dict, case: dict, fixtures: dict[str, str]) -> dict:
         "text_all": run["text_all"], "text_sent": run["text_sent"],
         "token_savings": pct(run["tokens_all"] - run["tokens_filtered"], run["tokens_all"]),
         "key": len(key), "key_context": sorted(key & in_context),
-        "key_cited": sorted(key & cited_fixtures([report[s] for s in SECTIONS], ids, fixtures)),
+        "key_cited": sorted(key & cited_fixtures([report[s] for s in MODEL_SECTIONS], ids, fixtures)),
         "key_causal": sorted(key & cited_fixtures(causal, ids, fixtures)),
-        "key_missing": sorted(key - cited_fixtures([report[s] for s in SECTIONS], ids, fixtures)),
+        "key_missing": sorted(key - cited_fixtures([report[s] for s in MODEL_SECTIONS], ids, fixtures)),
         "must": len(must), "must_got": len(must & in_context),
         "forbidden_got": len(in_context & set(case["retrieval_expectations"]["must_not_retrieve_fixture_ids"])),
         "signal_in_context": len(in_context & set(case["expected_signal_fixture_ids"])), "context_events": len(in_context),

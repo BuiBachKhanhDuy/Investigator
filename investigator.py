@@ -36,16 +36,6 @@ class RootCause(BaseModel):
     citations: list[str]
 
 
-class Promise(BaseModel):
-    description: str
-    promised_by: str
-    due_date: Optional[str]
-    status: Literal["KEPT", "BROKEN", "DELAYED", "PENDING"]
-    overdue: bool
-    evidence_ref: str
-    notes: str
-
-
 class TimelineStep(BaseModel):
     occurred_at: str
     event_ref: str
@@ -60,7 +50,6 @@ class Citation(BaseModel):
 
 class Report(BaseModel):
     root_cause: RootCause
-    promises_ledger: list[Promise]
     causal_timeline: list[TimelineStep]
     evidence_citations: list[Citation]
 
@@ -92,8 +81,8 @@ Analysis:
   "no evidence shows", since you only see a filtered selection.
 
 Reference date: judge what is overdue against the reference date in the user message. COMMITMENT_TRACKER items are the
-commitment records; their status is the recorded one. overdue is true only when the commitment was not met and its due
-date is before the reference date. A PENDING commitment due on or after the reference date is not overdue.
+commitment records; their status is the recorded one. A PENDING commitment due on or after the reference date is not
+overdue. The promises ledger is built from these records separately; do not write one.
 
 Dates: promised_at is when a promise was made; due_date is when it was due. Never present one as the other. When you
 mention a promise with both, write "promised on <date>, due <date>".
@@ -101,13 +90,34 @@ mention a promise with both, write "promised on <date>, due <date>".
 Output:
 - root_cause.summary: answer every question the complaint asks, including "the evidence does not show this".
 - root_cause.citations: the refs that support the root cause, as "E3".
-- promises_ledger: one entry per commitment record, evidence_ref being that record's ref. due_date is YYYY-MM-DD or null.
 - causal_timeline: the events that form the causal chain of the escalated problem, oldest first. It must include every
   event that root_cause and communication_gaps rely on as a cause, failure or omission (for a missed commitment, the
   item where it was made or where the miss shows). Leave out anything that did not contribute to the escalated problem,
   including unrelated technical issues and fixes, even if they appear in the evidence.
 - evidence_citations: for each key event a short quote copied character for character from its raw_content.
-- event_ref and evidence_ref hold exactly one ref, such as "E3"."""
+- event_ref holds exactly one ref, such as "E3"."""
+
+
+def due_date(row: dict) -> str | None:
+    """The due date of a COMMITMENT_TRACKER row, which investigate_cte.sql carries inside metric_detail."""
+    due = re.match(r"Due: (\S+)", row["metric_detail"]).group(1)
+    return None if due == "N/A" else due
+
+
+def build_ledger(rows: list[dict], reference_date: str) -> list[dict]:
+    """The promises ledger, straight from the commitment records: nothing in it is left to the model."""
+    ledger = []
+    for k, r in enumerate(rows, 1):
+        if r["source_channel"] != "COMMITMENT_TRACKER":
+            continue
+        due, status, made = due_date(r), r["event_type"], r.get("promised_at")
+        ledger.append({
+            "description": r["summary"].removeprefix(f"Commitment ({status}): "),
+            "promised_by": f"{r['actor_name'] or 'unknown'} ({r['actor_role'] or 'unknown'})",
+            "promised_at": made.isoformat() if made else None, "due_date": due, "status": status,
+            "overdue": status != "KEPT" and due is not None and due < reference_date,
+            "evidence_ref": f"E{k}"})
+    return ledger
 
 
 def format_context(rows: list[dict], reference_date: str) -> tuple[str, dict[str, str], dict[str, str]]:
@@ -126,11 +136,10 @@ def format_context(rows: list[dict], reference_date: str) -> tuple[str, dict[str
         ids[alias], raws[alias] = str(r["event_id"]), r["raw_content"]
         actor = f"{r['actor_name'] or 'unknown'} ({r['actor_role'] or 'unknown'})"
         if r["source_channel"] == "COMMITMENT_TRACKER":  # occurred_at/event_type carry due date and status here
-            due = re.match(r"Due: (\S+)", r["metric_detail"]).group(1)
             made = r.get("promised_at")
             header = [r["source_channel"], f"status {r['event_type']}",
                       f"promised_at {made:%Y-%m-%d}" if made else "promised_at unknown",
-                      f"due_date {'none' if due == 'N/A' else due}", f"promised_by {actor}", r["summary"]]
+                      f"due_date {due_date(r) or 'none'}", f"promised_by {actor}", r["summary"]]
         else:
             header = [f"{r['occurred_at']:%Y-%m-%d %H:%M}", r["source_channel"], r["event_type"], actor]
             if r["finding_type"].startswith("SILENCE_GAP"):
@@ -256,13 +265,11 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     user = f"REFERENCE DATE: {reference_date}\n\nCOMPLAINT\n{complaint_text}\n\nEVIDENCE\n{context}"
     answer, stats = call_llm(SYSTEM_PROMPT, user)
     report = answer.model_dump()
+    report["promises_ledger"] = build_ledger(rows, reference_date)
     answered = time.perf_counter()
 
     report, unmapped = resolve_aliases(report, ids)
     report["unverified_quotes"] = unverified_quotes(report, raws)
-    made = {str(event_id): at.isoformat() for event_id, at in promised.items()}
-    for item in report["promises_ledger"]:
-        item["promised_at"] = made.get(item["event_id"])  # from the database, not left to the model
     # filtered_events_count = distinct events sent to the LLM; one event can appear as several [Ek] rows
     filtered = len(set(ids.values()))
     latency = {"embedding_s": embedded - start, "sql_s": retrieved - embedded, "llm_s": answered - retrieved,

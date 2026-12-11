@@ -20,13 +20,13 @@ IDS = {"E1": "a", "E2": "b"}
 
 
 def test_refs():
-    assert sorted(report_refs(REPORT)) == ["E1", "E1", "E1", "E2", "E2", "E9"]
+    assert sorted(report_refs(REPORT)) == ["E1", "E1", "E1", "E2", "E9"], "ledger refs counted"
 
 
 def test_citation_scores():
     got = citation_scores(REPORT, IDS, {"a", "b"})
-    assert got == {"refs": 6, "resolved": 5, "quotes": 1, "quotes_ok": 1, "accurate": 5}
-    assert citation_scores({**REPORT, "unverified_quotes": ["E1"]}, IDS, {"a", "b"})["accurate"] == 2
+    assert got == {"refs": 5, "resolved": 4, "quotes": 1, "quotes_ok": 1, "accurate": 4}
+    assert citation_scores({**REPORT, "unverified_quotes": ["E1"]}, IDS, {"a", "b"})["accurate"] == 1
     assert citation_scores(REPORT, IDS, {"a"})["resolved"] == 3, "alias to a deleted event counted"
 
 

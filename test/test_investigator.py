@@ -10,7 +10,7 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import investigator  # noqa: E402
-from investigator import Report, format_context, resolve_aliases, unverified_quotes  # noqa: E402
+from investigator import Report, build_ledger, format_context, resolve_aliases, unverified_quotes  # noqa: E402
 
 
 def row(**over):
@@ -54,9 +54,24 @@ def test_format_context():
     assert format_context(shared, "2030-02-01")[0].endswith("| message: see [E1]")
 
 
+def test_build_ledger():
+    made = datetime(2029, 12, 30, tzinfo=timezone.utc)
+    def commitment(due, status):
+        return {**tracker(due, status), "promised_at": made, "summary": f"Commitment ({status}): ship it"}
+    rows = [row(), commitment("2030-01-31", "BROKEN"), commitment("2030-02-01", "PENDING"),
+            commitment("2030-01-01", "KEPT"), commitment("N/A", "DELAYED"), commitment("2030-01-01", "PENDING")]
+    ledger = build_ledger(rows, "2030-02-01")
+    assert [p["evidence_ref"] for p in ledger] == ["E2", "E3", "E4", "E5", "E6"]
+    assert [p["overdue"] for p in ledger] == [True, False, False, False, True], "due on the reference date is not late"
+    assert ledger[0] == {"description": "ship it", "promised_by": "A (DEV)", "promised_at": made.isoformat(),
+                         "due_date": "2030-01-31", "status": "BROKEN", "overdue": True, "evidence_ref": "E2"}
+    assert ledger[3]["due_date"] is None
+
+
 def test_schema():
     Report.model_validate(REPORT)
-    bad = {**REPORT, "promises_ledger": [{**REPORT["promises_ledger"][0], "status": "LATE"}]}
+    assert "promises_ledger" not in Report.model_json_schema()["properties"], "the model must not write the ledger"
+    bad = {**REPORT, "causal_timeline": [{"event_ref": "E1"}]}
     for broken in (bad, {k: v for k, v in REPORT.items() if k != "causal_timeline"}):
         try:
             Report.model_validate(broken)
