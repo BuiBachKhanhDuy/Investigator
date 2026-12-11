@@ -31,6 +31,7 @@ PROMPT_VERSION = "v1.0"
 REFERENCE_DATE = "2026-12-10"  # fixed by the dataset; never the machine clock
 BATCH = 25  # shortcut: one call per 25 same-channel events to fit the free tier; use 1 for live single-message ingestion
 CHANNELS = ("EMAIL", "CHAT", "TICKET", "MEETING_NOTE")
+CACHE_DIR = None  # None: .extract_cache/ in the repo; app.py points live messages elsewhere
 MERGE_GAP = timedelta(minutes=15)
 
 
@@ -164,7 +165,7 @@ def thread_ref(e: dict) -> str | None:
 
 def call_model(system: str, user: str, schema, refs: set | None = None):
     """Cached model call. refs: every one must be answered, else nothing is cached."""
-    cache = ROOT / ".extract_cache" / (hashlib.sha256(f"{MODEL}\0{system}\0{user}".encode()).hexdigest() + ".json")
+    cache = (CACHE_DIR or ROOT / ".extract_cache") / (hashlib.sha256(f"{MODEL}\0{system}\0{user}".encode()).hexdigest() + ".json")
     answer = TypeAdapter(schema)
     def missing(result):
         return sorted(refs - {o.ref for o in result}) if refs else []
@@ -190,14 +191,14 @@ def call_model(system: str, user: str, schema, refs: set | None = None):
                 time.sleep(20 * attempt)
     else:
         resp = requests.post("http://localhost:11434/api/chat", timeout=900, json={
-            "model": MODEL, "stream": False, "format": answer.json_schema(), "options": {"temperature": 0},
+            "model": MODEL, "stream": False, "think": False, "format": answer.json_schema(), "options": {"temperature": 0},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
         resp.raise_for_status()
         text = resp.json()["message"]["content"]
     result = answer.validate_json(text)
     if missing(result):
         raise SystemExit(f"model skipped {missing(result)}; nothing written or cached. Rerun to ask again.")
-    cache.parent.mkdir(exist_ok=True)
+    cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(text, encoding="utf-8")
     return result
 

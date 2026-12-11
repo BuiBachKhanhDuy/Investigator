@@ -11,6 +11,7 @@ import json
 import os
 import re
 import time
+from collections import Counter
 from datetime import date, datetime, timezone
 from difflib import SequenceMatcher
 from typing import Literal, Optional
@@ -325,8 +326,11 @@ def call_llm(system: str, user: str) -> tuple[Report, dict]:
     return Report.model_validate_json(body["message"]["content"]), stats
 
 
-def investigate(conn, project_code: str, complaint_text: str, reference_date: str | None = None) -> dict:
-    """Run one investigation, insert the escalations row (status INVESTIGATING) and return it."""
+def investigate(conn, project_code: str, complaint_text: str, reference_date: str | None = None,
+                progress=lambda stage, **info: None) -> dict:
+    """Run one investigation, insert the escalations row (status INVESTIGATING) and return it.
+
+    progress(stage, **info) is called as each of "ingest", "retrieval", "synthesis", "guard" finishes."""
     start = time.perf_counter()
     reference_date, reference_at = reference_time(reference_date)
     found = conn.execute("SELECT id FROM projects WHERE project_code = %s", (project_code,)).fetchone()
@@ -336,6 +340,8 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     total, = conn.execute("SELECT count(*) FROM events WHERE project_id = %s", (project,)).fetchone()
     vocabulary = [r[0] for r in conn.execute(
         "SELECT DISTINCT unnest(tags) FROM events WHERE project_id = %s AND NOT is_noise ORDER BY 1", (project,))]
+    counted = time.perf_counter()
+    progress("ingest", total_events=total, duration_s=round(counted - start, 2))
     vocab_vecs = cached_vocabulary(project_code, vocabulary)
     vector = embed([query(complaint_text)], keep_alive=0)[0]  # leaves the GPU to the chat model
     tags = extract_tags(complaint_text, vector, vocab_vecs)
@@ -351,10 +357,22 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     for r in rows:
         r["promised_at"] = promised.get(r["event_id"])
     retrieved = time.perf_counter()
+    hits = Counter(r["finding_type"] for r in rows)
+    # filtered_events_count = distinct events sent to the LLM; one event can appear as several [Ek] rows
+    filtered = len({r["event_id"] for r in rows})
+    progress("retrieval", embedding_s=round(embedded - counted, 2), sql_s=round(retrieved - embedded, 2),
+             hits=hits, total_events=total, filtered_events=filtered)
 
     context, ids, raws = format_context(rows, reference_date)
+    savings = None
     if rows:
-        user = f"REFERENCE DATE: {reference_date}\n\nCOMPLAINT\n{complaint_text}\n\nEVIDENCE\n{context}"
+        head = f"REFERENCE DATE: {reference_date}\n\nCOMPLAINT\n{complaint_text}\n\nEVIDENCE\n"
+        user = head + context
+        # shortcut: a character-count estimate (header ~50 chars per event) against dumping every project event;
+        # eval_investigation.py has the exact token count, which costs another model load
+        everything, = conn.execute("SELECT coalesce(sum(length(raw_content) + 50), 0) FROM events "
+                                   "WHERE project_id = %s", (project,)).fetchone()
+        savings = round(100 * (1 - len(SYSTEM_PROMPT + user) / (len(SYSTEM_PROMPT + head) + int(everything))), 1)
         answer, stats = call_llm(SYSTEM_PROMPT, user)
         draft = answer.model_dump()
     else:  # nothing to reason about: asking a model would only invite invention
@@ -363,9 +381,10 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
                                            "neither confirmed nor refuted.", "contributing_factors": [],
                                 "communication_gaps": [], "citations": []},
                  "causal_timeline": [], "evidence_citations": []}
+    answered = time.perf_counter()
+    progress("synthesis", llm_s=round(answered - retrieved, 2), token_savings_pct=savings)
     report, changes = guard_report(draft, rows)
     report["promises_ledger"] = build_ledger(rows, reference_date)
-    answered = time.perf_counter()
 
     report, unmapped = resolve_aliases(report, ids)
     report["unverified_quotes"] = unverified_quotes(report, raws)
@@ -373,11 +392,12 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     if unmapped or report["unverified_quotes"] or stray:  # the guard has a hole: save nothing
         raise RuntimeError(f"citation guard failed: unmapped {unmapped}, quotes {report['unverified_quotes']}, "
                            f"events outside the context {sorted(stray)}")
-    # filtered_events_count = distinct events sent to the LLM; one event can appear as several [Ek] rows
-    filtered = len(set(ids.values()))
-    latency = {"embedding_s": embedded - start, "sql_s": retrieved - embedded, "llm_s": answered - retrieved,
-               "total_s": answered - start}
+    guarded = time.perf_counter()
+    progress("guard", guard_s=round(guarded - answered, 2))
+    latency = {"filter_s": counted - start, "embedding_s": embedded - counted, "sql_s": retrieved - embedded,
+               "llm_s": answered - retrieved, "guard_s": guarded - answered, "total_s": guarded - start}
     report["meta"] = {"model": MODEL, "context_items": len(rows), "llm": stats, "guard": changes,
+                      "hits": hits, "token_savings_pct": savings,
                       "latency": {k: round(v, 2) for k, v in latency.items()}}
     filters = {"project_code": project_code, "reference_date": reference_date, "tags": tags}
     escalation_id, = conn.execute(

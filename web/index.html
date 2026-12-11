@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Investigator</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f8fafc; --card:#fff;
+    --red:#b91c1c; --red-bg:#fef2f2; --amber:#b45309; --amber-bg:#fffbeb; --green:#047857; --green-bg:#ecfdf5; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 system-ui,"Segoe UI",sans-serif; }
+  main, header > div { max-width:1040px; margin:0 auto; padding:0 24px; }
+  header { background:var(--card); border-bottom:1px solid var(--line); }
+  header > div { display:flex; gap:16px; align-items:center; flex-wrap:wrap; padding-block:12px; }
+  h1 { font:600 19px Georgia,serif; margin:0 auto 0 0; }
+  h2 { font:600 12px system-ui; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); margin:0 0 8px; }
+  button, select, input, textarea { font:inherit; color:inherit; }
+  button { cursor:pointer; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px 14px; }
+  button:hover:not(:disabled) { border-color:var(--muted); }
+  button:disabled { opacity:.5; cursor:default; }
+  button.primary { background:var(--ink); border-color:var(--ink); color:#fff; }
+  :focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
+  .seg button { border-radius:0; margin-left:-1px; }
+  .seg button:first-child { border-radius:8px 0 0 8px; margin:0; }
+  .seg button:last-child { border-radius:0 8px 8px 0; }
+  .seg button[aria-pressed=true] { background:var(--ink); border-color:var(--ink); color:#fff; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px 24px; margin-top:20px; }
+  select, input, textarea { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:7px 10px; }
+  textarea { width:100%; resize:vertical; min-height:76px; }
+  label { font-size:13px; color:var(--muted); display:flex; flex-direction:column; gap:4px; }
+  .row { display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-top:12px; }
+  .row .primary { margin-left:auto; }
+  .muted { color:var(--muted); font-size:13px; }
+  .error { color:var(--red); background:var(--red-bg); border-radius:8px; padding:8px 12px; margin-top:12px; }
+  .stages { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; list-style:none; padding:0; margin:0; }
+  .stage { border-top:3px solid var(--line); padding-top:8px; font-size:13px; }
+  .stage b { display:block; font-size:13px; }
+  .stage .big { font-size:17px; font-weight:600; display:block; }
+  .stage.done { border-color:var(--green); }
+  .stage.running { border-color:var(--ink); animation:pulse 1.2s ease-in-out infinite; }
+  .stage.failed { border-color:var(--red); }
+  @keyframes pulse { 50% { opacity:.45; } }
+  .bar { display:flex; height:8px; border-radius:4px; overflow:hidden; background:var(--line); margin:16px 0 6px; }
+  .bar span, .key i { display:block; min-width:2px; }
+  .key { display:flex; gap:16px; flex-wrap:wrap; font-size:12px; color:var(--muted); }
+  .key i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:5px; }
+  .cause { font:18px/1.6 Georgia,serif; margin:0; display:-webkit-box; -webkit-line-clamp:3;
+    -webkit-box-orient:vertical; overflow:hidden; }
+  .metrics { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; border-top:1px solid var(--line);
+    margin-top:16px; padding-top:14px; }
+  .metrics strong { display:block; font-size:22px; }
+  .tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); margin-top:28px; flex-wrap:wrap; }
+  .tabs button { border:0; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--muted); }
+  .tabs button[aria-selected=true] { color:var(--ink); border-color:var(--ink); font-weight:600; }
+  #panel { margin-bottom:64px; }
+  #panel ul { padding-left:20px; margin:0 0 24px; }
+  #panel li { margin-bottom:10px; }
+  .ek { font:600 11px/1 ui-monospace,Consolas,monospace; padding:3px 5px; border-radius:5px; background:var(--bg);
+    margin:0 2px; vertical-align:1px; }
+  .track { list-style:none; padding:0 !important; }
+  .track li { border-left:2px solid var(--line); padding:0 0 12px 20px; margin:0 !important; position:relative; cursor:pointer; }
+  .track li::before { content:""; position:absolute; left:-6px; top:7px; width:10px; height:10px; border-radius:50%;
+    background:var(--ink); }
+  .track li:hover { background:var(--bg); }
+  .scroll { overflow-x:auto; }
+  .date { white-space:nowrap; }
+  #more { font-size:13px; margin-top:8px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; vertical-align:top; padding:10px 8px; border-bottom:1px solid var(--line); }
+  th { font-size:12px; color:var(--muted); font-weight:600; }
+  .pill { display:inline-block; font-size:11px; font-weight:700; padding:1px 8px; border-radius:99px; background:var(--bg);
+    border:1px solid var(--line); margin:0 4px 4px 0; white-space:nowrap; }
+  .BROKEN, .OVERDUE { color:var(--red); background:var(--red-bg); border-color:transparent; }
+  .DELAYED { color:var(--amber); background:var(--amber-bg); border-color:transparent; }
+  .KEPT { color:var(--green); background:var(--green-bg); border-color:transparent; }
+  dialog { border:0; padding:24px; background:var(--card); color:inherit; box-shadow:0 20px 60px rgb(15 23 42/.25); }
+  dialog::backdrop { background:rgb(15 23 42/.3); }
+  #drawer { margin:0 0 0 auto; height:100%; max-height:100%; width:min(520px,100%); }
+  #modal { border-radius:14px; width:min(580px,calc(100% - 32px)); }
+  #modal .row > * { flex:1; min-width:180px; }
+  #modal input, #modal select { width:100%; }
+  .top { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--bg); border-radius:8px; padding:14px;
+    font:13px/1.6 ui-monospace,Consolas,monospace; }
+  @media (max-width:760px) { .stages, .metrics { grid-template-columns:repeat(2,1fr); } }
+  @media (prefers-reduced-motion:reduce) { .stage.running { animation:none; } }
+</style>
+</head>
+<body>
+<header><div>
+  <h1>The Investigator</h1>
+  <div class="seg" id="scenarios" role="group" aria-label="Scenario"></div>
+  <button id="paste">+ Paste Live Log</button>
+</div></header>
+
+<main>
+  <section class="card">
+    <label>Escalation<textarea id="complaint" maxlength="4000"></textarea></label>
+    <div class="row">
+      <label>Wording<select id="variant"></select></label>
+      <label>Reference date<input type="date" id="refdate"></label>
+      <button class="primary" id="run">Run Investigation</button>
+    </div>
+    <div class="error" id="error" role="alert" hidden></div>
+  </section>
+
+  <section class="card" aria-label="Pipeline">
+    <ol class="stages" id="stages" aria-live="polite"></ol>
+    <div class="bar" id="bar"></div>
+    <div class="key" id="key"></div>
+  </section>
+
+  <p class="muted" id="provenance"></p>
+
+  <div id="result" hidden>
+    <section class="card">
+      <h2>Root cause</h2>
+      <p class="cause" id="cause"></p>
+      <button id="more">Read the full finding</button>
+      <div class="metrics" id="metrics"></div>
+    </section>
+    <div class="tabs" role="tablist" id="tabs"></div>
+    <div class="card" id="panel" role="tabpanel"></div>
+  </div>
+</main>
+
+<dialog id="drawer" aria-label="Evidence"></dialog>
+
+<dialog id="modal" aria-labelledby="modal-title">
+  <div class="top"><h2 id="modal-title">Paste a live log</h2><button data-close>Close</button></div>
+  <form id="form">
+    <div class="row">
+      <label>Project<select name="project_code"></select></label>
+      <label>Channel<select name="source_channel">
+        <option>CHAT</option><option>EMAIL</option><option>TICKET</option><option>MEETING_NOTE</option></select></label>
+    </div>
+    <div class="row">
+      <label>External event id<input name="external_event_id" required maxlength="200"></label>
+      <label>Actor handle<input name="actor_handle" maxlength="200" placeholder="optional, e.g. email or @handle"></label>
+    </div>
+    <div class="row"><label>Occurred at (ISO-8601)<input name="occurred_at" required maxlength="40"></label></div>
+    <div class="row"><label>Raw content<textarea name="raw_content" required maxlength="20000" rows="5"></textarea></label></div>
+    <p class="muted">This writes a real event into the project database.</p>
+    <button class="primary" type="submit">Ingest and embed</button>
+  </form>
+  <div id="outcome" aria-live="polite"></div>
+</dialog>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+// all stored text goes through textContent / text nodes, never innerHTML
+function el(tag, props = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (k in node && k !== "role") node[k] = v;
+    else node.setAttribute(k, v);
+  }
+  node.append(...kids.flat().filter(x => x !== null && x !== undefined && x !== false));
+  return node;
+}
+const secs = v => v === undefined || v === null ? "—" : `${(+v).toFixed(2)}s`;
+const percent = v => v === undefined || v === null ? "—" : `${Math.round(v * 10) / 10}%`;
+const when = iso => iso ? iso.slice(0, 16).replace("T", " ") : "—";
+const day = iso => iso ? iso.slice(0, 10) : "—";
+const state = { scenarios: [], code: null, data: null, tab: "overview", filter: "All", running: false, load: 0 };
+
+async function api(url, options) {
+  const response = await fetch(url, options);
+  const body = await response.json();
+  if (!response.ok) throw Object.assign(new Error(body.error), { status: response.status });
+  return body;
+}
+const post = body => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+function showError(message) { $("error").textContent = message || ""; $("error").hidden = !message; }
+
+/* ---------- evidence refs ---------- */
+function badge(alias) {
+  const id = state.data.report.alias_map[alias];
+  if (!id) return alias;
+  return el("button", { className: "ek", type: "button", title: "Open evidence " + alias,
+    onclick: e => { e.stopPropagation(); openEvidence(id, alias); } }, alias);
+}
+function rich(text) {
+  const out = [], refs = /\[\s*(E\d+(?:\s*,\s*E\d+)*)\s*\]|\b(E\d+)\b/g;
+  let last = 0, m;
+  while ((m = refs.exec(text || ""))) {
+    out.push(text.slice(last, m.index), ...(m[1] || m[2]).split(/\s*,\s*/).map(badge));
+    last = refs.lastIndex;
+  }
+  out.push((text || "").slice(last));
+  return out;
+}
+
+async function openEvidence(id, alias) {
+  const drawer = $("drawer");
+  const head = el("div", { className: "top" }, el("h2", {}, alias ? `Evidence ${alias}` : "Event"),
+    el("button", { onclick: () => drawer.close() }, "Close"));
+  drawer.replaceChildren(head, el("p", { className: "muted" }, "Loading…"));
+  if (!drawer.open) drawer.showModal();
+  try {
+    const e = await api("/api/events/" + encodeURIComponent(id));
+    drawer.replaceChildren(head,
+      el("p", {}, el("span", { className: "pill" }, e.source_channel), el("span", { className: "pill" }, e.event_type)),
+      el("p", {}, el("strong", {}, `${e.actor_name || "unknown"} (${e.actor_role || "unknown"})`), el("br"),
+        el("span", { className: "muted" }, when(e.occurred_at) + " · " + e.external_event_id)),
+      el("pre", {}, e.raw_content),
+      el("details", {}, el("summary", {}, "Source payload"), el("pre", {}, JSON.stringify(e.source_raw, null, 2))));
+  } catch (err) {
+    drawer.replaceChildren(head, el("p", { className: "error" }, err.message));
+  }
+}
+
+/* ---------- pipeline ---------- */
+const STAGES = ["Ingest & Noise Filter", "Hybrid Retrieval & Causal Walk", "Investigator Synthesis", "Citation Guard"];
+const COLORS = { Embedding: "#94a3b8", SQL: "#475569", LLM: "#0f172a", Other: "#cbd5e1" };
+function stage(i, status, big, ...lines) {
+  $("stages").children[i].replaceWith(el("li", { className: "stage " + status }, el("b", {}, `${i + 1}. ${STAGES[i]}`),
+    big ? el("span", { className: "big" }, big) : null, lines.filter(Boolean).map(t => el("div", { className: "muted" }, t))));
+}
+function resetStages() {
+  $("stages").replaceChildren(...STAGES.map(() => el("li")));
+  STAGES.forEach((_, i) => stage(i, "", "—"));
+  $("bar").replaceChildren(); $("key").replaceChildren();
+}
+function timing(latency) {
+  const parts = { Embedding: latency.embedding_s || 0, SQL: latency.sql_s || 0, LLM: latency.llm_s || 0 };
+  const total = latency.total_s || 0;
+  parts.Other = Math.max(0, total - parts.Embedding - parts.SQL - parts.LLM);
+  $("bar").replaceChildren(...Object.entries(parts).map(([name, s]) =>
+    el("span", { style: `width:${total ? 100 * s / total : 0}%;background:${COLORS[name]}`, title: `${name} ${secs(s)}` })));
+  $("key").replaceChildren(...Object.entries(parts).map(([name, s]) =>
+    el("span", {}, el("i", { style: "background:" + COLORS[name] }), `${name} ${secs(s)}`)),
+    el("strong", {}, `Total ${secs(total)}`));
+}
+const noise = (total, filtered) => total ? percent(100 * (total - filtered) / total) : "—";
+function hitText(hits) {
+  if (!hits) return null;
+  const n = (...keys) => keys.reduce((sum, k) => sum + (hits[k] || 0), 0);
+  return `${n("EVIDENCE_MATCH")} vector · ${n("KEYWORD_CRITICAL_MATCH")} tag · ${n("CAUSAL_ROOT_EVENT", "CAUSAL_CHILD_EVENT")} causal`;
+}
+function verification(report) {
+  const mapped = Object.keys(report.alias_map || {}).length, unmapped = (report.unmapped_refs || []).length;
+  const quotes = (report.evidence_citations || []).length, bad = (report.unverified_quotes || []).length;
+  const all = mapped + unmapped + quotes;
+  return { pct: all ? 100 * (mapped + quotes - bad) / all : null, mapped, quotes: quotes - bad };
+}
+function savedStages(data) {
+  const { report } = data, meta = report.meta || {}, latency = meta.latency || {}, v = verification(report);
+  const total = data.total_events_in_project, filtered = data.filtered_events_count;
+  stage(0, "done", `${total} → ${filtered} events`, `${noise(total, filtered)} noise reduced`,
+    latency.filter_s !== undefined && secs(latency.filter_s));
+  stage(1, "done", secs((latency.embedding_s || 0) + (latency.sql_s || 0)),
+    `Embedding ${secs(latency.embedding_s)} · SQL ${secs(latency.sql_s)}`,
+    hitText(meta.hits) || `${meta.context_items ?? "—"} context items`);
+  stage(2, "done", secs(latency.llm_s), meta.token_savings_pct === undefined || meta.token_savings_pct === null
+    ? "Token savings not recorded" : `~${percent(meta.token_savings_pct)} token savings (est.)`, meta.model);
+  const repaired = meta.guard ? meta.guard.quote_fallbacks.length : 0;
+  stage(3, v.pct === 100 ? "done" : "failed", v.pct === null ? "No citations" : `${percent(v.pct)} verified`,
+    `${v.mapped} [Ek] → UUID · ${v.quotes} verbatim quotes`,
+    repaired > 0 && `${repaired} model quotes replaced with source text`);
+  timing(latency);
+}
+
+/* ---------- report ---------- */
+function promiseCounts(ledger) {
+  const n = test => ledger.filter(test).length;
+  return { Broken: n(p => p.status === "BROKEN"), Delayed: n(p => p.status === "DELAYED"),
+    Overdue: n(p => p.overdue), Kept: n(p => p.status === "KEPT") };
+}
+const section = (title, items) => [el("h2", {}, title), items.length
+  ? el("ul", {}, items.map(t => el("li", {}, rich(t)))) : el("p", { className: "muted" }, "None recorded.")];
+const table = (heads, rows) => el("div", { className: "scroll" }, el("table", {},
+  el("thead", {}, el("tr", {}, heads.map(h => el("th", { scope: "col" }, h)))),
+  el("tbody", {}, rows.map(cells => el("tr", {}, cells.map(c => el("td", {}, c)))))));
+
+const TABS = {
+  overview: ["Overview & Gaps", ({ report }) => [el("h2", {}, "Summary"), el("p", {}, rich(report.root_cause.summary)),
+    section("Contributing factors", report.root_cause.contributing_factors),
+    section("Communication gaps", report.root_cause.communication_gaps)]],
+  timeline: ["Causal Timeline", ({ report }) => [el("ol", { className: "track" }, report.causal_timeline.map(s => {
+    const id = report.alias_map[s.event_ref];
+    return el("li", { onclick: () => id && openEvidence(id, s.event_ref) },
+      el("div", { className: "muted" }, when(s.occurred_at), " ", badge(s.event_ref)),
+      el("strong", {}, rich(s.role_in_chain)), el("div", {}, rich(s.summary)));
+  }))]],
+  promises: ["Promises Ledger", ({ report }) => {
+    const ledger = report.promises_ledger;
+    const tests = { All: () => true, Overdue: p => p.overdue, Broken: p => p.status === "BROKEN",
+      Delayed: p => p.status === "DELAYED", Kept: p => p.status === "KEPT" };
+    const rows = ledger.filter(tests[state.filter]);
+    return [el("div", { className: "seg", role: "group", "aria-label": "Filter promises" }, Object.keys(tests).map(name =>
+      el("button", { "aria-pressed": name === state.filter, onclick: () => { state.filter = name; renderTab(); } },
+        `${name} ${ledger.filter(tests[name]).length}`))),
+      rows.length ? table(["Description", "Promised by", "Promised at", "Due date", "Status", "Source"], rows.map(p =>
+        [p.description, p.promised_by, el("span", { className: "date" }, day(p.promised_at)), el("span", { className: "date" }, day(p.due_date)),
+          [el("span", { className: "pill " + p.status }, p.status),
+            p.overdue ? el("span", { className: "pill OVERDUE" }, "OVERDUE") : null],
+          badge((p.evidence_ref || "").replace(/[\[\]\s]/g, ""))])) : el("p", { className: "muted" }, "No promises here.")];
+  }],
+  evidence: ["Evidence & Telemetry", data => {
+    const cited = new Set(Object.values(data.report.alias_map));
+    const byChannel = c => [...cited].filter(id => data.events[id] && data.events[id].source_channel === c).length;
+    return [el("h2", {}, "Cited evidence"),
+      table(["Ref", "When", "Channel", "Actor", "Summary"], Object.entries(data.report.alias_map).map(([alias, id]) => {
+        const e = data.events[id] || {};
+        return [badge(alias), when(e.occurred_at), e.source_channel || "—", e.actor_name || "unknown", e.summary || "—"];
+      })),
+      el("h2", { style: "margin-top:28px" }, "Telemetry: raw vs. filtered"),
+      el("p", { className: "muted" }, `${data.total_events_in_project} events in the project at run time, ` +
+        `${data.filtered_events_count} sent to the model. Channel counts are as stored now.`),
+      table(["Channel", "Raw events", "Noise filtered at ingestion", "Signal", "Cited in report"], data.channels.map(c =>
+        [c.channel, c.total, c.noise, c.total - c.noise, byChannel(c.channel)]))];
+  }],
+};
+function renderTab() {
+  $("tabs").replaceChildren(...Object.entries(TABS).map(([key, [label]]) => el("button", { role: "tab",
+    "aria-selected": key === state.tab, onclick: () => { state.tab = key; renderTab(); } }, label)));
+  $("panel").replaceChildren(...TABS[state.tab][1](state.data).flat(2));
+}
+function render(data) {
+  state.data = data; state.filter = "All"; state.tab = "overview";
+  const { report } = data, v = verification(report), p = promiseCounts(report.promises_ledger);
+  savedStages(data);
+  $("provenance").textContent = `Saved report · run ${when(data.created_at)} · ${(report.meta || {}).model || "unknown model"} · ` +
+    `reference date ${data.reference_date || "—"} · for: “${data.complaint_text.slice(0, 90)}…”`;
+  $("cause").replaceChildren(...rich(report.root_cause.summary));
+  const metric = (label, value, note) => el("div", {}, el("span", { className: "muted" }, label),
+    el("strong", {}, value), note ? el("span", { className: "muted" }, note) : null);
+  const saving = (report.meta || {}).token_savings_pct;
+  $("metrics").replaceChildren(
+    metric("Noise reduction", noise(data.total_events_in_project, data.filtered_events_count)),
+    metric("Token savings", percent(saving), saving === undefined || saving === null ? "not recorded" : "estimate"),
+    el("div", {}, el("span", { className: "muted" }, "Promises"), el("div", {}, Object.entries(p).map(([name, n]) =>
+      el("span", { className: "pill " + (n ? name.toUpperCase() : "") }, `${n} ${name}`)))),
+    metric("Verified citations", percent(v.pct), `${v.mapped} refs · ${v.quotes} quotes`));
+  renderTab();
+  $("result").hidden = false;
+}
+
+async function loadReport(code) {
+  const ticket = ++state.load;
+  $("result").hidden = true; $("provenance").textContent = "Loading…"; resetStages();
+  try {
+    const data = await api("/api/reports/" + code);
+    if (ticket === state.load) { $("provenance").textContent = ""; render(data); }
+  } catch (err) {
+    if (ticket !== state.load) return;
+    $("provenance").textContent = err.status === 404 ? "No saved report yet. Run an investigation." : "";
+    if (err.status !== 404) showError(err.message);
+  }
+}
+
+function selectScenario(code) {
+  const s = state.scenarios.find(x => x.project_code === code);
+  state.code = code;
+  [...$("scenarios").children].forEach(b => b.setAttribute("aria-pressed", b.textContent === code));
+  const texts = [s.complaint_text, ...s.client_vocabulary_variants];
+  $("variant").replaceChildren(...texts.map((t, i) => el("option", { value: t }, i ? `Client variant ${i}` : "Primary complaint")),
+    el("option", { value: "" }, "Custom text"));
+  $("complaint").value = s.complaint_text;
+  $("refdate").value = s.reference_date;
+  showError("");
+  loadReport(code);
+}
+
+/* ---------- live run ---------- */
+function setRunning(on) {
+  state.running = on;
+  for (const node of [$("run"), ...$("scenarios").children, $("variant"), $("paste")]) node.disabled = on;
+  $("run").textContent = on ? "Investigating…" : "Run Investigation";
+}
+async function run() {
+  if (!$("complaint").value.trim()) return showError("Enter the escalation text first.");
+  const code = state.code;
+  showError(""); setRunning(true); state.load++;
+  resetStages(); $("result").hidden = true; $("provenance").textContent = "Live run on the local models; this can take a few minutes.";
+  let current = 0, since = Date.now();
+  const tick = () => stage(current, "running", `${Math.round((Date.now() - since) / 1000)}s`, "running");
+  tick();
+  const timer = setInterval(tick, 1000);
+  const advance = (big, ...lines) => { stage(current, "done", big, ...lines); current++; since = Date.now(); if (current < 4) tick(); };
+  try {
+    const response = await fetch("/api/investigate", post({ project_code: code, complaint_text: $("complaint").value,
+      reference_date: $("refdate").value }));
+    if (!response.ok) throw new Error((await response.json()).error);
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "", finished = false;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (buffer + value).split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        const m = JSON.parse(line);
+        if (m.stage === "error") throw new Error(m.error);
+        if (m.stage === "ingest") advance(`${m.total_events} events`, "noise filter applied", secs(m.duration_s));
+        if (m.stage === "retrieval") {
+          stage(0, "done", `${m.total_events} → ${m.filtered_events} events`, `${noise(m.total_events, m.filtered_events)} noise reduced`);
+          advance(secs(m.embedding_s + m.sql_s), `Embedding ${secs(m.embedding_s)} · SQL ${secs(m.sql_s)}`, hitText(m.hits));
+        }
+        if (m.stage === "synthesis") advance(secs(m.llm_s), m.token_savings_pct === null ? null : `~${percent(m.token_savings_pct)} token savings (est.)`);
+        if (m.stage === "guard") advance("checked", "references and quotes verified");
+        if (m.stage === "done") finished = true;
+      }
+    }
+    if (!finished) throw new Error("The connection ended before the report was saved.");
+    clearInterval(timer); setRunning(false);
+    await loadReport(code);
+  } catch (err) {
+    clearInterval(timer); setRunning(false);
+    if (current < 4) stage(current, "failed", "failed");
+    $("provenance").textContent = "";
+    showError(err.message);
+    if (state.data && state.data.project_code === code) { render(state.data); }
+  }
+}
+
+/* ---------- live paste ---------- */
+function openPaste() {
+  const form = $("form");
+  form.reset();
+  form.project_code.value = state.code;
+  form.external_event_id.value = "live-" + Date.now();
+  form.occurred_at.value = ($("refdate").value || "2026-12-10") + "T10:00:00+07:00";
+  $("outcome").replaceChildren();
+  $("modal").showModal();
+}
+async function submitPaste(event) {
+  event.preventDefault();
+  const button = event.submitter;
+  button.disabled = true; button.textContent = "Ingesting…";
+  $("outcome").replaceChildren();
+  try {
+    const r = await api("/api/ingest", post(Object.fromEntries(new FormData($("form")))));
+    $("outcome").replaceChildren(el("div", { className: "card" }, el("h2", {}, "Stored"),
+      el("p", {}, el("span", { className: "pill" }, r.event_type),
+        r.is_noise ? el("span", { className: "pill" }, "noise: excluded from retrieval") : el("span", { className: "pill KEPT" }, "embedded"),
+        r.commitment_created ? el("span", { className: "pill DELAYED" }, "new commitment") : null),
+      el("p", {}, r.summary),
+      el("p", { className: "muted" }, `Tags: ${r.tags.join(", ") || "none"} · ${r.actor_known ? "actor recognised" : "actor unknown"} · ${r.model} · ${secs(r.total_s)}`),
+      el("button", { type: "button", onclick: () => openEvidence(r.event_id) }, "View event"),
+      el("p", { className: "muted" }, "Run an investigation to include it in a report.")));
+    $("form").external_event_id.value = "live-" + Date.now();
+  } catch (err) {
+    $("outcome").replaceChildren(el("p", { className: "error" }, err.message));
+  }
+  button.disabled = false; button.textContent = "Ingest and embed";
+}
+
+/* ---------- start ---------- */
+$("run").onclick = run;
+$("paste").onclick = openPaste;
+$("form").onsubmit = submitPaste;
+$("more").onclick = () => { state.tab = "overview"; renderTab(); $("tabs").scrollIntoView(); };
+$("variant").onchange = e => { $("complaint").value = e.target.value; $("complaint").focus(); };
+$("complaint").oninput = () => { if ($("complaint").value !== $("variant").value) $("variant").value = ""; };
+document.querySelector("#modal [data-close]").onclick = () => $("modal").close();
+$("drawer").onclick = e => { if (e.target === $("drawer")) { const r = $("drawer").getBoundingClientRect(); if (e.clientX < r.left) $("drawer").close(); } };
+
+resetStages();
+api("/api/scenarios").then(list => {
+  state.scenarios = list;
+  $("scenarios").replaceChildren(...list.map(s => el("button", { onclick: () => selectScenario(s.project_code) }, s.project_code)));
+  $("form").project_code.replaceChildren(...list.map(s => el("option", {}, s.project_code)));
+  selectScenario(list[0].project_code);
+}).catch(err => showError(err.message));
+</script>
+</body>
+</html>

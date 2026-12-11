@@ -58,16 +58,17 @@ def to_pg(vector: list[float]) -> str:
     return "[" + ",".join(map(str, vector)) + "]"
 
 
+SELECT_FOR_EMBEDDING = (  # id, then event_text()'s arguments; append a WHERE clause
+    "SELECT e.id, coalesce(e.raw_payload->'source_raw'->>'subject', e.raw_payload->'source_raw'->>'title'), "
+    "e.occurred_at, a.full_name, a.role, e.source_channel, e.event_type, e.tags, e.summary, p.summary, "
+    "e.raw_content FROM events e "
+    "LEFT JOIN actors a ON a.id = e.actor_id "
+    "LEFT JOIN events p ON p.id = e.parent_event_id "
+)
+
+
 def main() -> None:
-    sql = (
-        "SELECT e.id, coalesce(e.raw_payload->'source_raw'->>'subject', e.raw_payload->'source_raw'->>'title'), "
-        "e.occurred_at, a.full_name, a.role, e.source_channel, e.event_type, e.tags, e.summary, p.summary, "
-        "e.raw_content FROM events e "
-        "LEFT JOIN actors a ON a.id = e.actor_id "
-        "LEFT JOIN events p ON p.id = e.parent_event_id "
-        "WHERE NOT e.is_noise AND e.embedding IS NULL "
-        "ORDER BY e.occurred_at"
-    )
+    sql = SELECT_FOR_EMBEDDING + "WHERE NOT e.is_noise AND e.embedding IS NULL ORDER BY e.occurred_at"
     with connect() as conn:
         if "--all" in sys.argv:
             conn.execute("UPDATE events SET embedding = NULL WHERE embedding IS NOT NULL")
