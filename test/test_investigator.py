@@ -1,4 +1,5 @@
 """Offline checks for investigator.py: no model or DB calls. python test/test_investigator.py (or pytest)."""
+import json
 import sys
 import tempfile
 import uuid
@@ -32,6 +33,7 @@ REPORT = {
                          "overdue": False, "evidence_ref": "[E2]", "notes": ""}],
     "causal_timeline": [{"occurred_at": "2030-01-02", "event_ref": "E1", "role_in_chain": "root", "summary": "s"}],
     "evidence_citations": [{"event_ref": "E1", "verbatim_quote": "The job failed."}],
+    "issues": [], "next_actions": [], "missing_information": [],
 }
 
 
@@ -70,7 +72,7 @@ def test_build_ledger():
 
 
 def guarded(**over):
-    draft = {**{k: REPORT[k] for k in ("root_cause", "causal_timeline", "evidence_citations")}, **over}
+    draft = {**{k: REPORT[k] for k in ("root_cause", "causal_timeline", "evidence_citations")}, **over}  # old drafts lack the rest
     return draft
 
 
@@ -118,6 +120,38 @@ def test_guard_timeline():
     assert "E20" in [s["event_ref"] for s in timeline], "an event the root cause cites was cut"
 
 
+def test_guard_issues():
+    rows = [row(), row(raw_content="Dana will fix it."), row()]
+    issue = lambda **o: {"description": "login broken [E1, E9]", "status": "Open", "first_reported_ref": "E1",
+                         "latest_update_ref": "E2", "owner": "Dana", **o}
+    draft = guarded(issues=[issue(), issue(owner="Mallory"), issue(first_reported_ref="E9")],
+                    next_actions=["call [E3] [E9]"])
+    report, changes = guard_report(draft, rows)
+    first, second = report["issues"]
+    assert first["owner"] == "Dana" and first["description"] == "login broken [E1]"  # named in the text of E2
+    assert second["owner"] is None and changes["dropped_owners"] == 1  # never inferred
+    assert changes["dropped_issues"] == 1, "an issue with no real first report is dropped"
+    assert first["event_ref"] == "E1" and first["latest_ref"] == "E2" and first["first_reported_at"]
+    assert report["next_actions"] == ["call [E3]"]
+    report, changes = guard_report(guarded(issues=[issue(status="Resolved")]), rows)
+    assert report["issues"][0]["status"] == "Unverified" and changes["bad_status"] == 1, "not an allowed value"
+
+
+def test_answer_question():
+    rows = [row(), row(raw_content="Dana will fix it.")]
+    assert "does not show" in investigator.answer_question([], "q", "2030-01-05")["answer"]
+    reply = {"answer": "Dana owns it [E2, E9].", "evidence_citations": [{"event_ref": "E2", "verbatim_quote": "Dana will fix"}]}
+    real = investigator.chat
+    investigator.chat = lambda *a: {"message": {"content": json.dumps(reply)}}
+    try:
+        out = investigator.answer_question(rows, "who?", "2030-01-05")
+    finally:
+        investigator.chat = real
+    assert out["answer"] == "Dana owns it [E2]." and list(out["alias_map"]) == ["E2"], "unknown E9 removed"
+    assert out["evidence_citations"][0]["verbatim_quote"] == "Dana will fix", "a real excerpt is kept as is"
+    assert out["unverified_quotes"] == []
+
+
 def test_reference_time():
     assert reference_time("2030-02-01") == ("2030-02-01", "2030-02-01T23:59:59Z")
     assert reference_time("2030-02-01T08:30:00Z") == ("2030-02-01", "2030-02-01T08:30:00+00:00")
@@ -139,7 +173,7 @@ def test_project_without_evidence():
         def execute(self, sql, params=()):
             saved.append((sql, params))
             value = 0 if "count(*)" in sql else "id"
-            rows = [] if ("unnest" in sql or "occurred_at" in sql) else [(value,)]
+            rows = [] if ("unnest" in sql or "id = ANY" in sql) else [(value,)]
             return type("C", (), {"fetchone": lambda _: rows[0], "__iter__": lambda _: iter(rows),
                                   "fetchall": lambda _: rows})()
 
@@ -170,6 +204,88 @@ def test_project_without_evidence():
     report = result["report"]
     assert result["filtered_events_count"] == 0 and report["promises_ledger"] == report["causal_timeline"] == []
     assert "No evidence" in report["root_cause"]["summary"] and "INSERT INTO escalations" in saved[-1][0]
+
+
+def fake_world(rows, saved):
+    """A connection, cursor and model stand-in around fixed retrieved rows: investigate() and ask() run without services."""
+    class Conn:
+        def execute(self, sql, params=()):
+            saved.append(sql)
+            if "INSERT INTO escalations" in sql:
+                out = [("esc-1",)]
+            elif "unnest" in sql:
+                out = []
+            elif "count(*)" in sql:
+                out = [(len(rows),)]
+            elif "sum(length" in sql:
+                out = [(1000,)]
+            elif "FROM events WHERE id = ANY" in sql:
+                out = [(r["event_id"], r["occurred_at"]) for r in rows]
+            else:
+                out = [(1,)]
+            return type("C", (), {"fetchone": lambda _: out[0], "__iter__": lambda _: iter(out),
+                                  "fetchall": lambda _: out})()
+
+        def commit(self):
+            pass
+
+    class Cursor:
+        def __init__(self, conn):
+            self.description = [type("D", (), {"name": k})() for k in rows[0]]
+
+        def execute(self, sql, params):
+            pass
+
+        def fetchall(self):
+            return [tuple(r.values()) for r in rows]
+
+    return Conn(), Cursor
+
+
+def patched(rows, saved, llm=None, chat=None):
+    conn, cursor = fake_world(rows, saved)
+    names = ("RawCursor", "embed", "cached_vocabulary", "extract_tags", "call_llm", "chat")
+    real = [getattr(investigator, n) for n in names]
+    fakes = (cursor, lambda texts, keep_alive=-1: [[0.0]], lambda code, tags: {}, lambda *a: [], llm, chat)
+    for name, fake in zip(names, fakes):
+        if fake is not None:
+            setattr(investigator, name, fake)
+    return conn, lambda: [setattr(investigator, n, v) for n, v in zip(names, real)]
+
+
+def test_kept_commitment_text_is_not_a_reference():
+    """A stored commitment such as "Fix error E500" must not fail the run; refs in issue text must be mapped."""
+    made = datetime(2029, 12, 30, tzinfo=timezone.utc)
+    kept = {**tracker("2030-01-05", "KEPT"), "promised_at": made, "summary": "Commitment (KEPT): Fix error E500 on login"}
+    rows = [row(), kept, row(raw_content="Still blocked.")]
+    draft = Report.model_validate({
+        "root_cause": {"summary": "Late [E1].", "contributing_factors": [], "communication_gaps": [], "citations": ["E1"]},
+        "causal_timeline": [], "evidence_citations": [], "next_actions": [], "missing_information": [],
+        "issues": [{"description": "blocked again [E3]", "status": "Open", "first_reported_ref": "E1",
+                    "latest_update_ref": "E1", "owner": None}]})
+    saved = []
+    conn, restore = patched(rows, saved, llm=lambda system, user: (draft, {"load_s": 0, "prompt_tokens": 1, "output_tokens": 1}))
+    try:
+        result = investigator.investigate(conn, "P", "where is it?", "2030-02-01")
+    finally:
+        restore()
+    report = result["report"]
+    assert "INSERT INTO escalations" in saved[-1] and result["unmapped_refs"] == []
+    assert report["delivered"] == ["Fix error E500 on login (promised by A (DEV), due 2030-01-05) [E2]"]
+    assert "E3" in report["alias_map"], "a ref inside an issue description was not mapped"
+    assert "E2" in report["alias_map"] and "E500" not in report["alias_map"]
+
+
+def test_ask_retrieves_and_answers():
+    rows = [row(), row(raw_content="Dana will fix it.")]
+    reply = {"answer": "Dana owns it [E2].", "evidence_citations": [{"event_ref": "E2", "verbatim_quote": "Dana will fix it."}]}
+    conn, restore = patched(rows, [], chat=lambda *a: {"message": {"content": json.dumps(reply)}})
+    try:
+        out = investigator.ask(conn, "P", "who owns it?")
+    finally:
+        restore()
+    assert out["answer"] == "Dana owns it [E2]." and out["context_items"] == 2 and out["question"] == "who owns it?"
+    assert out["alias_map"] == {"E2": str(rows[1]["event_id"])} and out["unverified_quotes"] == []
 
 
 def test_ollama_unreachable():
@@ -206,6 +322,14 @@ def test_resolve_aliases():
         report, unmapped = resolve_aliases({**REPORT, "causal_timeline": [step]}, ids)
         assert report["causal_timeline"][0]["event_id"] is None
         assert ref in unmapped, (ref, unmapped)
+
+
+def test_resolve_aliases_description_rules():
+    ids = {"E1": "id-1", "E2": "id-2", "E3": "id-3"}
+    report = {"promises_ledger": [{"description": "Fix error E500", "evidence_ref": "E2"}],
+              "issues": [{"description": "blocked again [E3]", "event_ref": "E1"}], "evidence_citations": []}
+    resolved, unmapped = resolve_aliases(report, ids)
+    assert unmapped == [] and list(resolved["alias_map"]) == ["E1", "E2", "E3"]
 
 
 def test_unverified_quotes():

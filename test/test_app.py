@@ -4,7 +4,6 @@ import contextlib
 import http.client
 import json
 import sys
-import tempfile
 import threading
 import uuid
 from http.server import ThreadingHTTPServer
@@ -14,10 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import app  # noqa: E402
 from db import connect  # noqa: E402
-from embed import DIMS  # noqa: E402
 
-MESSAGE = {"project_code": "INV-001", "source_channel": "CHAT", "external_event_id": "test-app-1",
-           "actor_handle": "@nobody", "occurred_at": "2026-12-10T10:00:00+07:00", "raw_content": "I will send it Friday."}
+QUESTION = {"project_code": "INV-001", "question": "Who promised it?"}
 
 
 @contextlib.contextmanager
@@ -37,6 +34,7 @@ def server():
         kind = response.getheader("Content-Type", "")
         return response.status, json.loads(text) if kind.startswith("application/json") else text
 
+    call.port = httpd.server_port  # for tests that need a real browser
     try:
         yield call
     finally:
@@ -65,39 +63,63 @@ def test_page_reports_and_evidence():
             for alias, event_id in report["alias_map"].items():
                 status, event = call("/api/events/" + event_id)
                 assert status == 200 and event["raw_content"] and event["source_channel"], (code, alias, event)
+                assert event["cause"] is None or isinstance(event["cause"]["agreed"], bool), event["cause"]
         assert call("/api/reports/NOPE")[0] == 404
         assert call("/api/events/" + str(uuid.uuid4()))[0] == 404
         assert call("/api/events/1'%20OR%201=1")[0] == 400
         assert call("/../db.py")[0] == 404
 
 
-def test_paste_validation():
+def test_project_views():
+    from datetime import datetime, timedelta, timezone
+    now, past = datetime.now(timezone.utc), datetime.now(timezone.utc) - timedelta(days=3)
+    assert app.brief_status("PENDING", past, False, now) == "Overdue"  # a passed deadline is never Completed
+    assert app.brief_status("KEPT", past, False, now) == "Unverified"
+    assert app.brief_status("KEPT", past, True, now) == "Completed"
+    assert app.brief_status("PENDING", now + timedelta(days=1), False, now) == "Pending"
+    with server() as call:
+        status, projects = call("/api/projects?q=finora")
+        assert status == 200 and [p["project_code"] for p in projects] == ["INV-001"]
+        assert call("/api/projects?status=NOPE")[1] == []
+        status, view = call("/api/projects/INV-001/overview")
+        assert status == 200 and view["metrics"]["signal_events"] < view["metrics"]["total_events"]
+        status, rows = call("/api/projects/INV-001/commitments")
+        assert status == 200 and len(rows) == view["metrics"]["total_commitments"]
+        status, tl = call("/api/projects/INV-001/timeline?channel=EMAIL")
+        times = [e["occurred_at"] for e in tl["events"]]
+        assert status == 200 and tl["total"] and times == sorted(times)
+        assert {e["source_channel"] for e in tl["events"]} == {"EMAIL"}
+        status, found = call("/api/projects/INV-001/issues")
+        assert status == 200 and found["investigated"] and isinstance(found["issues"], list)
+        status, text = call("/api/reports/INV-001/export")
+        assert status == 200 and text.startswith("# Investigation report") and "## 7. Next actions" in text
+        assert "## Sources" in text and "- [E" in text, "every cited ref is listed under Sources"
+        assert call("/api/reports/NOPE/export")[0] == 404
+        status, channels = call("/api/projects/INV-001/sources")
+        assert status == 200 and sum(c["total"] for c in channels) == view["metrics"]["total_events"]
+        assert all(c["kept"] == c["total"] - c["noise"] for c in channels)
+        status, conf = call("/api/settings")
+        assert status == 200 and conf["investigator_model"] and "password" not in json.dumps(conf).lower()
+        assert call("/api/projects/NOPE/overview")[0] == 404
+        assert call("/api/projects/INV-001/timeline?page=x")[0] == 400
+
+
+def test_post_guards():
     before = counts()
     with server() as call:
-        for broken, word in (({**MESSAGE, "raw_content": "  "}, "raw_content"),
-                             ({**MESSAGE, "source_channel": "SMS"}, "source_channel"),
-                             ({**MESSAGE, "occurred_at": "yesterday"}, "occurred_at"),
-                             ({**MESSAGE, "external_event_id": 7}, "external_event_id"),
-                             ({**MESSAGE, "raw_content": "x\x00"}, "raw_content"),
-                             ({**MESSAGE, "project_code": "NOPE"}, "unknown project")):
-            status, body = call("/api/ingest", broken)
-            assert status == 400 and word in body["error"], (broken, status, body)
-        assert call("/api/ingest", "{not json")[0] == 400
-        assert call("/api/ingest", "[1]")[0] == 400
-        assert call("/api/ingest", MESSAGE, {"Content-Type": "text/plain"})[0] == 415
-        assert call("/api/ingest", MESSAGE, {"Host": "evil.example"})[0] == 403
-        assert call("/api/ingest", {**MESSAGE, "raw_content": "x" * app.MAX_BODY})[0] == 413
-        with connect() as conn:  # an already stored message must not be overwritten
-            code, channel, external = conn.execute(
-                "SELECT p.project_code, e.source_channel, e.external_event_id FROM events e "
-                "JOIN projects p ON p.id = e.project_id LIMIT 1").fetchone()
-        stored = {**MESSAGE, "project_code": code, "source_channel": channel, "external_event_id": external}
-        assert call("/api/ingest", stored)[0] == 409
+        assert call("/api/ask", "{not json")[0] == 400
+        assert call("/api/ask", "[1]")[0] == 400
+        assert call("/api/ask", QUESTION, {"Content-Type": "text/plain"})[0] == 415
+        assert call("/api/ask", QUESTION, {"Host": "evil.example"})[0] == 403
+        assert call("/api/ask", {**QUESTION, "question": "x" * app.MAX_BODY})[0] == 413
+        assert call("/api/ask", {**QUESTION, "question": 7})[0] == 400
+        assert call("/api/ask", {**QUESTION, "question": "x\x00"})[0] == 400
         assert call("/api/investigate", {"project_code": "INV-001", "complaint_text": ""})[0] == 400
+        assert call("/api/ingest", QUESTION)[0] == 404  # messages only enter through ingest.py
     assert counts() == before
 
 
-def test_ingest_live_rolled_back():
+def test_workflow_rolled_back():
     class NoCommit:
         def __init__(self, conn):
             self.execute = conn.execute
@@ -105,32 +127,32 @@ def test_ingest_live_rolled_back():
         def commit(self):
             pass
 
-    def fake_model(system, user, schema, refs=None):
-        return [app.ingest.ExtractedEvent(ref=r, event_type="PROMISE", is_noise=False, tags=["Test Tag"],
-                                          summary="Sends it Friday.", due_date="2026-12-11", confidence_score=1)
-                for r in refs]
-
-    before = counts()
-    real = app.ingest.call_model, app.embed
-    app.ingest.call_model, app.embed = fake_model, lambda texts, keep_alive=-1: [[0.1] * DIMS]
     conn = connect()
     try:
-        result = app.ingest_live(NoCommit(conn), app.validate_paste(MESSAGE))
-        assert result["embedded"] and result["commitment_created"] and not result["actor_known"]
-        assert result["tags"] == ["test_tag"]
-        embedded, origin = conn.execute(
-            "SELECT embedding IS NOT NULL, raw_payload->'source_raw'->>'ingestion_origin' FROM events WHERE id = %s",
-            (result["event_id"],)).fetchone()
-        assert embedded and origin == "live_paste"
+        case = app.stored_report(conn, "INV-001")
+        conn.execute("UPDATE escalations SET status = 'INVESTIGATING', "
+                     "investigation_report = investigation_report - 'workflow' WHERE id = %s", (case["id"],))
+
+        def step(action, **extra):
+            try:
+                return app.update_workflow(NoCommit(conn), {"id": case["id"], "action": action, **extra})
+            except app.HttpError as err:
+                return err.status
+
+        assert step("assign", owner="Daniel Nguyen") == 409  # not checked by a human yet
+        assert step("resolve") == 409
+        assert step("approve")["workflow"]["approved_at"]
+        assert step("assign", owner="Sarah Miller") == 400  # the client cannot own it
+        assert step("assign", owner="Daniel Nguyen", note="call today")["workflow"]["owner"] == "Daniel Nguyen"
+        assert step("resolve")["status"] == "RESOLVED"
+        assert step("close")["status"] == "CLOSED"
+        assert step("reopen")["status"] == "INVESTIGATING"
+        saved = app.stored_report(conn, "INV-001")
+        assert [h["action"] for h in saved["workflow"]["history"]] == ["approve", "assign", "resolve", "close", "reopen"]
+        assert "workflow" not in saved["report"]
     finally:
         conn.rollback()
         conn.close()
-        app.ingest.call_model, app.embed = real
-    assert counts() == before
-
-
-def test_live_cache_stays_out_of_the_benchmark_cache():
-    assert app.ingest.CACHE_DIR.is_relative_to(Path(tempfile.gettempdir()))
 
 
 def test_investigation_stream():
@@ -153,6 +175,92 @@ def test_investigation_stream():
                 assert call("/api/investigate", body)[0] == 409
     finally:
         app.investigate = real
+
+
+def test_ask():
+    def fake(conn, project_code, question):
+        if project_code == "BAD":
+            raise ValueError("unknown project BAD")
+        if question == "boom":
+            raise RuntimeError("citation guard failed")
+        return {"answer": "Dana [E1].", "question": question, "alias_map": {"E1": "x"}}
+
+    real = app.ask_project
+    app.ask_project = fake
+    try:
+        with server() as call:
+            body = {"project_code": "INV-001", "question": "Who promised it?"}
+            assert call("/api/ask", body)[1]["answer"] == "Dana [E1]."
+            assert call("/api/ask", {**body, "project_code": "BAD"})[0] == 400
+            assert call("/api/ask", {**body, "question": "boom"})[0] == 502
+            assert call("/api/ask", {**body, "question": " "})[0] == 400
+            with app.BUSY:
+                assert call("/api/ask", body)[0] == 409
+    finally:
+        app.ask_project = real
+
+
+def test_page_data():
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    assert app.brief_status("CANCELLED", now - timedelta(days=9), False, now) == "Cancelled"  # never Overdue
+    with server() as call:
+        status, projects = call("/api/projects")
+        assert all("unresolved_issues" in p for p in projects) and projects[0]["unresolved_issues"] is not None
+        assert len(call("/api/projects?escalation=INVESTIGATING")[1]) == len(projects)
+        assert call("/api/projects?escalation=NOPE")[1] == []
+        view = call("/api/projects/INV-001/overview")[1]
+        assert 0 < len(view["blockers"]) <= 5 and all(b["id"] and b["summary"] for b in view["blockers"])
+        dates = [b["occurred_at"] for b in view["blockers"]]
+        assert dates == sorted(dates, reverse=True), "newest blocker first"
+        everything = call("/api/projects/INV-001/timeline")[1]
+        people = everything["actors"]
+        assert people and people == sorted(people) and {e["actor_name"] for e in everything["events"]} <= set(people)
+        who = call("/api/projects/INV-001/timeline?actor=" + people[0].replace(" ", "%20"))[1]
+        assert 0 < who["total"] < everything["total"] and {e["actor_name"] for e in who["events"]} == {people[0]}
+        promises = call("/api/projects/INV-001/timeline?type=PROMISE")[1]
+        assert promises["total"] and {e["event_type"] for e in promises["events"]} == {"PROMISE"}
+        middle = everything["events"][len(everything["events"]) // 2]["occurred_at"][:10]
+        late = call("/api/projects/INV-001/timeline?from=" + middle)[1]["events"]
+        early = call("/api/projects/INV-001/timeline?to=" + middle)[1]["events"]  # the end day itself is left out
+        assert late and early and all(e["occurred_at"][:10] >= middle for e in late)
+        assert all(e["occurred_at"][:10] < middle for e in early)
+        assert len(late) + len(early) == everything["total"]
+        second = call("/api/projects/INV-001/timeline?page=2")[1]
+        assert second["page"] == 2 and second["events"] == [] and second["total"] == everything["total"]
+        assert call("/api/projects/INV-001/timeline?from=soon")[0] == 400
+        found = call("/api/projects/INV-001/issues")[1]
+        amap = call("/api/reports/INV-001")[1]["report"]["alias_map"]
+        assert found["issues"] and all(i["latest_event_id"] == amap[i["latest_ref"]] for i in found["issues"])
+        for code in app.SCENARIOS:  # every stored report exports, even the older ones without issues
+            status, text = call(f"/api/reports/{code}/export")
+            assert status == 200 and "## 2. Who was involved (from records)" in text, code
+            assert "(AI-written)" in text and ("Not yet checked by a person" in text or "approved by a person" in text)
+        who_section = text.split("## 2. Who was involved (from records)")[1].split("##")[0]
+        assert "(" in who_section, "people are listed with their role"
+
+
+def test_projects_without_a_current_report():
+    conn = connect()
+    try:
+        conn.execute("UPDATE escalations SET investigation_report = investigation_report - 'issues' - 'delivered' "
+                     "- 'next_actions' - 'missing_information' WHERE project_id = (SELECT id FROM projects WHERE project_code = 'INV-001')")
+        listed = {p["project_code"]: p for p in app.list_projects(conn, {})}
+        assert listed["INV-001"]["unresolved_issues"] is None, "an older report has no issue list: not zero issues"
+        assert app.overview(conn, "INV-001")["metrics"]["unresolved_issues"] is None
+        assert "Not in this report" in app.report_markdown(conn, "INV-001")
+        conn.execute("DELETE FROM escalations WHERE project_id = (SELECT id FROM projects WHERE project_code = 'INV-001')")
+        assert app.issues(conn, "INV-001") == {"investigated": False, "issues": []}
+        assert app.overview(conn, "INV-001")["investigation"] is None
+        try:
+            app.report_markdown(conn, "INV-001")
+        except app.HttpError as err:
+            assert err.status == 404
+        else:
+            raise AssertionError("a report was invented")
+    finally:
+        conn.rollback()
+        conn.close()
 
 
 if __name__ == "__main__":

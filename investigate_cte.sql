@@ -35,6 +35,8 @@ clean_timeline AS (
     LEFT JOIN actors a ON e.actor_id = a.id
     WHERE e.project_id = $1::UUID
       AND e.is_noise = FALSE
+      -- as of the reference date: later messages do not exist yet
+      AND e.occurred_at <= COALESCE($4::TIMESTAMPTZ, NOW())
 ),
 
 -- STEP 2: Truy hồi lai, 2 slot độc lập (không dùng ngưỡng similarity)
@@ -194,6 +196,22 @@ silence_gaps_48h AS (
 ),
 
 -- STEP 5: Lấy đầy đủ Commitments (Giữ/Vỡ/Trễ/Quá hạn) theo mốc reference_date tham số hóa
+commitments_as_of AS (
+    SELECT
+        c.id, c.project_id, c.source_event_id, c.promised_by, c.description, c.due_date,
+        CASE
+            -- proven by a message dated after the reference date: not known yet
+            WHEN r.occurred_at > COALESCE($4::TIMESTAMPTZ, NOW()) THEN 'PENDING'
+            -- BROKEN with no proving message means a missed deadline, so the deadline must have passed
+            WHEN c.status = 'BROKEN' AND r.id IS NULL AND c.due_date > COALESCE($4::TIMESTAMPTZ, NOW()) THEN 'PENDING'
+            -- shortcut: KEPT/DELAYED with no proving message cannot be dated; ingestion and seed never write one
+            ELSE c.status
+        END::VARCHAR(30) AS status
+    FROM commitments c
+    LEFT JOIN events r ON r.id = c.resolution_event_id
+    WHERE c.project_id = $1::UUID
+),
+
 project_commitments AS (
     SELECT
         CASE
@@ -220,10 +238,10 @@ project_commitments AS (
         e.raw_content,
         e.parent_event_id,
         e.thread_ref
-    FROM commitments c
+    FROM commitments_as_of c
     JOIN events e ON c.source_event_id = e.id
     LEFT JOIN actors a ON c.promised_by = a.id
-    WHERE c.project_id = $1::UUID
+    WHERE e.occurred_at <= COALESCE($4::TIMESTAMPTZ, NOW())
       AND c.status IN ('BROKEN', 'DELAYED', 'KEPT', 'PENDING')
 )
 

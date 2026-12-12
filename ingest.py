@@ -29,9 +29,8 @@ from db import DATA, ENV, ROOT, connect
 MODEL = os.environ.get("EXTRACTOR_MODEL", "gemini-3.5-flash-lite")
 PROMPT_VERSION = "v1.0"
 REFERENCE_DATE = "2026-12-10"  # fixed by the dataset; never the machine clock
-BATCH = 25  # shortcut: one call per 25 same-channel events to fit the free tier; use 1 for live single-message ingestion
+BATCH = 25  # shortcut: one call per 25 same-channel events to fit the free tier
 CHANNELS = ("EMAIL", "CHAT", "TICKET", "MEETING_NOTE")
-CACHE_DIR = None  # None: .extract_cache/ in the repo; app.py points live messages elsewhere
 MERGE_GAP = timedelta(minutes=15)
 
 
@@ -114,7 +113,7 @@ def prepare(rows: list[dict]) -> list[dict]:
         if r["source_channel"] not in CHANNELS:
             raise ValueError(f"message {r['external_event_id']}: source_channel {r['source_channel']!r} "
                              f"is not one of {', '.join(CHANNELS)}")
-    # a pasted message may name no sender: stored with actor_id NULL, like any unknown handle
+    # a message may name no sender: stored with actor_id NULL, like any unknown handle
     rows = [{**r, "actor_handle": r.get("actor_handle") or "unknown"} for r in rows]
     latest = {}
     for r in sorted(rows, key=lambda r: r.get("delivery_attempt", 1)):
@@ -165,7 +164,7 @@ def thread_ref(e: dict) -> str | None:
 
 def call_model(system: str, user: str, schema, refs: set | None = None):
     """Cached model call. refs: every one must be answered, else nothing is cached."""
-    cache = (CACHE_DIR or ROOT / ".extract_cache") / (hashlib.sha256(f"{MODEL}\0{system}\0{user}".encode()).hexdigest() + ".json")
+    cache = ROOT / ".extract_cache" / (hashlib.sha256(f"{MODEL}\0{system}\0{user}".encode()).hexdigest() + ".json")
     answer = TypeAdapter(schema)
     def missing(result):
         return sorted(refs - {o.ref for o in result}) if refs else []
@@ -251,7 +250,7 @@ def uid(*parts: str) -> uuid.UUID:  # same scheme as seed_v2.py, so both loaders
 
 
 def event_key(e: dict) -> str:
-    """fixture_id when the dataset gives one; live messages use their natural key."""
+    """fixture_id when the dataset gives one; otherwise the message's natural key."""
     return e.get("fixture_id") or "|".join((e["project_code"], e["source_channel"], e["external_event_id"]))
 
 
@@ -371,6 +370,12 @@ def link_project(conn, code: str, project_id, pass1: dict) -> None:
         wanted = final[event_id] if event_id in final else pass1.get(event_id, parent)  # noise rows: Pass 1 link
         if wanted != parent:  # the parent summary is part of the embedded text
             conn.execute("UPDATE events SET parent_event_id = %s, embedding = NULL WHERE id = %s", (wanted, event_id))
+    # "Likely cause" in the UI: both passes picked the same parent on their own. No flag means "Possible cause".
+    # persist() has just rewritten raw_payload for this run's events, so an old flag cannot survive a changed link.
+    alone, _ = guard(result, [e[1] for e in events], [])
+    agreed = [events[i][0] for i, p in known.items() if alone.get(i) == p and events[i][0] in pass1]
+    conn.execute("UPDATE events SET raw_payload = jsonb_set(raw_payload, '{link_agreed}', 'true') WHERE id = ANY(%s)",
+                 (agreed,))
     for j, c in enumerate(commitments):
         status, i = resolved.get(j, ("PENDING", None))
         conn.execute("UPDATE commitments SET status = %s, resolution_event_id = %s WHERE id = %s",

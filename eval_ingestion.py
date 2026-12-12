@@ -15,6 +15,20 @@ def pct(n, d):
     return f"{n}/{d} ({100 * n / d if d else 0:.1f}%)"
 
 
+def relation(child: dict, parent: dict, by_id: dict) -> str | None:
+    """How a predicted parent is related to the child in the gold data, strictest first; None if unrelated."""
+    if parent["fixture_id"] == child["parent_fixture_id"]:
+        return "exact"
+    step = child
+    while step["parent_fixture_id"]:
+        step = by_id[step["parent_fixture_id"]]
+        if step is parent:
+            return "earlier cause in the gold chain"
+    if child["thread_ref"] and child["thread_ref"] == parent["thread_ref"]:
+        return "same thread"
+    return "shared tag" if set(child["tags"]) & set(parent["tags"]) else None
+
+
 def main() -> None:
     gold = {(e["project_code"], e["source_channel"], e["external_event_id"]): e for e in load("seed/events.jsonl")}
     raw = load("raw_inputs/raw_inputs.jsonl")
@@ -56,7 +70,26 @@ def main() -> None:
     linked = [k for k in both if gold[k]["parent_fixture_id"]]
     right = sum(got[k][4] == ids[gold[k]["parent_fixture_id"]][2] for k in linked)
     predicted = sum(got[k][4] is not None for k in both)
-    print(f"parent links: recall {pct(right, len(linked))}, precision {pct(right, predicted)}")
+    print(f"parent links, exact parent: recall {pct(right, len(linked))}, precision {pct(right, predicted)}")
+
+    # second score: any related event counts (ancestor, same thread or shared tag)
+    by_id = {g["fixture_id"]: g for g in gold.values()}
+    by_external = {(k[0], k[2]): g for k, g in gold.items()}
+    how, chance = {}, []
+    for k in both:
+        if got[k][4] is None:
+            continue
+        child, parent = gold[k], by_external.get((k[0], got[k][4]))
+        how[k] = relation(child, parent, by_id) if parent else None
+        # baseline: the share of earlier signal events that would also pass, i.e. a random pick
+        earlier = [g for g in gold.values() if g["project_code"] == k[0] and not g["is_noise"]
+                   and g["occurred_at"] < child["occurred_at"]]
+        chance.append(sum(relation(child, g, by_id) is not None for g in earlier) / len(earlier) if earlier else 0)
+    related = sum(v is not None for v in how.values())
+    print(f"parent links, same thread or topic: recall {pct(sum(how.get(k) is not None for k in linked), len(linked))}, "
+          f"precision {pct(related, predicted)}; a random earlier event would score {100 * sum(chance) / (len(chance) or 1):.1f}%")
+    for name, n in Counter(v or "unrelated" for v in how.values()).most_common():
+        print(f"  {name:31s} {n}")
 
     commitments = json.loads((DATA / "seed" / "commitments.json").read_text(encoding="utf-8"))
     want = {ids[c["source_fixture_id"]]: c for c in commitments}

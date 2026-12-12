@@ -6,147 +6,198 @@
 <title>The Investigator</title>
 <link rel="icon" href="data:,">
 <style>
-  :root { --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f8fafc; --card:#fff;
-    --red:#b91c1c; --red-bg:#fef2f2; --amber:#b45309; --amber-bg:#fffbeb; --green:#047857; --green-bg:#ecfdf5; }
+  :root { --ground:#f2f4f7; --sheet:#fff; --ink:#1c2430; --soft:#5a6575; --line:#dde1e8; --pen:#2456c7; --pen-bg:#e9effc;
+    --red:#b3261e; --red-bg:#fceeec; --amber:#855300; --amber-bg:#fdf3df; --green:#1b6b45; --green-bg:#e6f4ec; }
   * { box-sizing:border-box; }
   [hidden] { display:none !important; }
-  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 system-ui,"Segoe UI",sans-serif; }
-  main, header > div { max-width:1040px; margin:0 auto; padding:0 24px; }
-  header { background:var(--card); border-bottom:1px solid var(--line); }
-  header > div { display:flex; gap:16px; align-items:center; flex-wrap:wrap; padding-block:12px; }
-  h1 { font:600 19px Georgia,serif; margin:0 auto 0 0; }
-  h2 { font:600 12px system-ui; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); margin:0 0 8px; }
+  body { margin:0; background:var(--ground); color:var(--ink); font:14px/1.5 "Segoe UI",system-ui,sans-serif; }
+  header { display:flex; gap:16px; align-items:center; background:var(--ink); color:#fff; padding:8px 16px; }
+  header h1 { font-size:15px; margin:0 auto 0 0; }
+  h2 { font-size:14px; margin:0 0 10px; }
+  a { color:var(--pen); }
   button, select, input, textarea { font:inherit; color:inherit; }
-  button { cursor:pointer; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px 14px; }
-  button:hover:not(:disabled) { border-color:var(--muted); }
+  button { cursor:pointer; background:var(--sheet); color:var(--ink); border:1px solid var(--line); border-radius:4px; padding:5px 12px; }
+  button:hover:not(:disabled) { border-color:var(--pen); }
   button:disabled { opacity:.5; cursor:default; }
-  button.primary { background:var(--ink); border-color:var(--ink); color:#fff; }
-  :focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
-  .seg button { border-radius:0; margin-left:-1px; }
-  .seg button:first-child { border-radius:8px 0 0 8px; margin:0; }
-  .seg button:last-child { border-radius:0 8px 8px 0; }
-  .seg button[aria-pressed=true] { background:var(--ink); border-color:var(--ink); color:#fff; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px 24px; margin-top:20px; }
-  select, input, textarea { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:7px 10px; }
-  textarea { width:100%; resize:vertical; min-height:76px; }
-  label { font-size:13px; color:var(--muted); display:flex; flex-direction:column; gap:4px; }
-  .row { display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-top:12px; }
+  button.primary { background:var(--pen); border-color:var(--pen); color:#fff; font-weight:600; }
+  :focus-visible { outline:2px solid var(--pen); outline-offset:2px; }
+  header :focus-visible { outline-color:#fff; }
+  header button { background:none; color:#fff; border-color:#8d99b5; }
+  select, input, textarea { background:var(--sheet); border:1px solid var(--line); border-radius:4px; padding:5px 8px; }
+  label { font-size:12px; color:var(--soft); display:flex; flex-direction:column; gap:3px; }
+  textarea { width:100%; resize:vertical; min-height:56px; color:var(--ink); }
+  .row { display:flex; gap:10px; align-items:end; flex-wrap:wrap; margin-top:10px; }
   .row .primary { margin-left:auto; }
-  .muted { color:var(--muted); font-size:13px; }
-  .error { color:var(--red); background:var(--red-bg); border-radius:8px; padding:8px 12px; margin-top:12px; }
-  .stages { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; list-style:none; padding:0; margin:0; }
-  .stage { border-top:3px solid var(--line); padding-top:8px; font-size:13px; }
-  .stage b { display:block; font-size:13px; }
-  .stage .big { font-size:17px; font-weight:600; display:block; }
+  .muted { color:var(--soft); font-size:12px; }
+  .error { color:var(--red); background:var(--red-bg); border-radius:4px; padding:8px 12px; margin:0 0 10px; }
+  .banner { background:var(--amber-bg); color:var(--amber); border-radius:4px; padding:6px 12px; margin-bottom:10px; }
+
+  .app { display:grid; grid-template-columns:220px minmax(0,1fr); min-height:calc(100vh - 48px); }
+  nav { background:var(--sheet); border-right:1px solid var(--line); padding:8px 0; }
+  nav h2 { padding:12px 16px 4px; margin:0; font-size:12px; color:var(--soft); text-transform:uppercase; letter-spacing:.04em; }
+  nav a { display:block; padding:7px 16px 7px 13px; color:var(--ink); text-decoration:none; border-left:3px solid transparent; }
+  nav a:hover { background:var(--ground); }
+  nav a[aria-current=page] { background:var(--pen-bg); border-left-color:var(--pen); font-weight:600; }
+  main { padding:16px; min-width:0; max-width:1360px; width:100%; }
+  .page > h1 { font-size:18px; margin:0 0 12px; }
+  .page > h1:focus { outline:none; }
+  .title { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+  .title strong { font-size:18px; }
+  .metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin-bottom:12px; }
+  .metrics > div { background:var(--sheet); border:1px solid var(--line); border-radius:4px; padding:8px 10px; }
+  .metrics b { display:block; font-size:20px; }
+
+  .flow { display:none; grid-template-columns:repeat(5,1fr); list-style:none; padding:0; margin:0 0 12px; background:var(--sheet);
+    border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  main[data-page=overview] .flow, main[data-page=case] .flow { display:grid; }
+  .flow li { padding:8px 12px; border-top:3px solid var(--line); font-size:13px; color:var(--soft); }
+  .flow li b { display:block; color:var(--ink); }
+  .flow li.done { border-color:var(--green); }
+  .flow li.now { border-color:var(--pen); background:var(--pen-bg); }
+
+  .cols { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:12px; align-items:start; }
+  .two { display:grid; grid-template-columns:repeat(auto-fit,minmax(380px,1fr)); gap:12px; align-items:start; }
+  .panel { background:var(--sheet); border:1px solid var(--line); border-radius:6px; padding:14px 16px; margin-bottom:12px; }
+  .panel > .scroll { border:0; }
+  #action { border-color:var(--pen); }
+  #action .checks { display:grid; gap:6px; margin:0 0 10px; }
+  #action .checks label { flex-direction:row; align-items:start; gap:8px; font-size:14px; color:var(--ink); }
+  #action .row label { flex:1; min-width:200px; }
+  .history { margin:10px 0 0; padding-left:18px; font-size:12px; color:var(--soft); }
+  .cause { font-size:15px; margin:0 0 10px; max-width:80ch; }
+  .trust { margin:0 0 10px; font-size:12px; color:var(--green); }
+  .trust.warn { color:var(--red); }
+  .person { padding:8px 0; border-top:1px solid var(--line); }
+  .stages { list-style:none; padding:0; margin:0; }
+  .stage { border-left:3px solid var(--line); padding:2px 0 6px 10px; font-size:12px; }
+  .stage b { font-size:13px; margin-right:8px; }
+  .stage .big { font-weight:600; font-size:13px; }
   .stage.done { border-color:var(--green); }
-  .stage.running { border-color:var(--ink); animation:pulse 1.2s ease-in-out infinite; }
+  .stage.running { border-color:var(--pen); animation:pulse 1.2s ease-in-out infinite; }
   .stage.failed { border-color:var(--red); }
   @keyframes pulse { 50% { opacity:.45; } }
-  .bar { display:flex; height:8px; border-radius:4px; overflow:hidden; background:var(--line); margin:16px 0 6px; }
+  .bar { display:flex; height:6px; border-radius:3px; overflow:hidden; background:var(--line); margin:10px 0 6px; }
   .bar span, .key i { display:block; min-width:2px; }
-  .key { display:flex; gap:16px; flex-wrap:wrap; font-size:12px; color:var(--muted); }
-  .key i { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:5px; }
-  .cause { font:18px/1.6 Georgia,serif; margin:0; display:-webkit-box; -webkit-line-clamp:3;
-    -webkit-box-orient:vertical; overflow:hidden; }
-  .metrics { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; border-top:1px solid var(--line);
-    margin-top:16px; padding-top:14px; }
-  .metrics strong { display:block; font-size:22px; }
-  .tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); margin-top:28px; flex-wrap:wrap; }
-  .tabs button { border:0; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--muted); }
-  .tabs button[aria-selected=true] { color:var(--ink); border-color:var(--ink); font-weight:600; }
-  #panel { margin-bottom:64px; }
-  #panel ul { padding-left:20px; margin:0 0 24px; }
-  #panel li { margin-bottom:10px; }
-  .ek { font:600 11px/1 ui-monospace,Consolas,monospace; padding:3px 5px; border-radius:5px; background:var(--bg);
-    margin:0 2px; vertical-align:1px; }
-  .track { list-style:none; padding:0 !important; }
-  .track li { border-left:2px solid var(--line); padding:0 0 12px 20px; margin:0 !important; position:relative; cursor:pointer; }
-  .track li::before { content:""; position:absolute; left:-6px; top:7px; width:10px; height:10px; border-radius:50%;
-    background:var(--ink); }
-  .track li:hover { background:var(--bg); }
-  .scroll { overflow-x:auto; }
+  .key { display:flex; gap:10px; flex-wrap:wrap; font-size:12px; color:var(--soft); }
+  .key i { display:inline-block; width:9px; height:9px; margin-right:4px; }
+
+  ul.plain { padding-left:18px; margin:0 0 6px; }
+  ul.plain li { margin-bottom:6px; }
+  .ek { font-size:11px; font-weight:600; line-height:1.4; padding:0 3px; border:0; border-radius:3px; background:var(--pen-bg);
+    color:var(--pen); vertical-align:1px; }
+  .ek:hover { text-decoration:underline; }
+  .track { list-style:none; padding:0 !important; margin:0; }
+  .track li { display:grid; grid-template-columns:96px minmax(0,1fr); margin:0 !important; cursor:pointer; }
+  .track time { font-weight:600; text-align:right; padding-right:14px; font-size:12px; }
+  .track li > div { border-left:2px solid var(--line); padding:0 0 14px 16px; position:relative; }
+  .track li > div::before { content:""; position:absolute; left:-5px; top:6px; width:8px; height:8px; border-radius:50%; background:var(--pen); }
+  .track li:hover strong { color:var(--pen); }
+  .seg { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
+  .seg button[aria-pressed=true] { background:var(--ink); border-color:var(--ink); color:#fff; }
+  .scroll { overflow-x:auto; background:var(--sheet); border:1px solid var(--line); border-radius:6px; }
   .date { white-space:nowrap; }
-  #more { font-size:13px; margin-top:8px; }
-  table { width:100%; border-collapse:collapse; font-size:14px; }
-  th, td { text-align:left; vertical-align:top; padding:10px 8px; border-bottom:1px solid var(--line); }
-  th { font-size:12px; color:var(--muted); font-weight:600; }
-  .pill { display:inline-block; font-size:11px; font-weight:700; padding:1px 8px; border-radius:99px; background:var(--bg);
-    border:1px solid var(--line); margin:0 4px 4px 0; white-space:nowrap; }
-  .BROKEN, .OVERDUE { color:var(--red); background:var(--red-bg); border-color:transparent; }
-  .DELAYED { color:var(--amber); background:var(--amber-bg); border-color:transparent; }
-  .KEPT { color:var(--green); background:var(--green-bg); border-color:transparent; }
-  dialog { border:0; padding:24px; background:var(--card); color:inherit; box-shadow:0 20px 60px rgb(15 23 42/.25); }
-  dialog::backdrop { background:rgb(15 23 42/.3); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; vertical-align:top; padding:7px 10px; border-bottom:1px solid var(--line); }
+  tbody tr:last-child td { border-bottom:0; }
+  th { font-size:12px; color:var(--soft); background:var(--ground); }
+  .pill { display:inline-block; font-size:11px; font-weight:600; padding:0 6px; border-radius:3px; background:var(--ground);
+    margin-right:6px; white-space:nowrap; }
+  .pill.src { font-weight:500; margin-left:6px; vertical-align:1px; }
+  .pill.ai { color:var(--amber); background:var(--amber-bg); }
+  .pill.rec { color:var(--green); background:var(--green-bg); }
+  .BROKEN, .OVERDUE { color:var(--red); background:var(--red-bg); }
+  .DELAYED { color:var(--amber); background:var(--amber-bg); }
+  .KEPT { color:var(--green); background:var(--green-bg); }
+  .warn { color:var(--red); }
+  dialog { border:0; padding:20px; background:var(--sheet); color:inherit; box-shadow:0 20px 60px rgb(23 32 51/.3); }
+  dialog::backdrop { background:rgb(23 32 51/.4); }
   #drawer { margin:0 0 0 auto; height:100%; max-height:100%; width:min(520px,100%); }
-  #modal { border-radius:14px; width:min(580px,calc(100% - 32px)); }
-  #modal .row > * { flex:1; min-width:180px; }
-  #modal input, #modal select { width:100%; }
   .top { display:flex; justify-content:space-between; align-items:center; gap:12px; }
-  pre { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--bg); border-radius:8px; padding:14px;
-    font:13px/1.6 ui-monospace,Consolas,monospace; }
-  @media (max-width:760px) { .stages, .metrics { grid-template-columns:repeat(2,1fr); } }
+  pre { white-space:pre-wrap; overflow-wrap:anywhere; background:var(--ground); border-radius:4px; padding:12px; font:inherit; }
+  details pre { font:12px/1.6 ui-monospace,Consolas,monospace; }
+  @media (max-width:1100px) { .cols { grid-template-columns:minmax(0,1fr); } }
+  @media (max-width:760px) {
+    .app { grid-template-columns:minmax(0,1fr); }
+    nav { border-right:0; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; }
+    nav h2 { width:100%; }
+    nav a { border-left:0; border-bottom:3px solid transparent; }
+    nav a[aria-current=page] { border-bottom-color:var(--pen); }
+    main { padding:10px; }
+    .flow { grid-template-columns:1fr !important; }
+  }
+  @media print { header, nav, #projbar, .noprint, .panel .seg { display:none !important; }
+    .app, .cols { display:block; } main { padding:0; } .panel { border:0; padding:0 0 8px; } }
   @media (prefers-reduced-motion:reduce) { .stage.running { animation:none; } }
 </style>
 </head>
 <body>
-<header><div>
-  <h1>The Investigator</h1>
-  <div class="seg" id="scenarios" role="group" aria-label="Scenario"></div>
-  <button id="paste">+ Paste Live Log</button>
-</div></header>
+<header>
+  <h1>Investigator: client escalation desk</h1>
+</header>
 
-<main>
-  <section class="card">
-    <label>Escalation<textarea id="complaint" maxlength="4000"></textarea></label>
-    <div class="row">
-      <label>Wording<select id="variant"></select></label>
-      <label>Reference date<input type="date" id="refdate"></label>
-      <button class="primary" id="run">Run Investigation</button>
-    </div>
-    <div class="error" id="error" role="alert" hidden></div>
-  </section>
+<div class="app">
+<nav id="nav" aria-label="Pages"></nav>
 
-  <section class="card" aria-label="Pipeline">
-    <ol class="stages" id="stages" aria-live="polite"></ol>
-    <div class="bar" id="bar"></div>
-    <div class="key" id="key"></div>
-  </section>
-
-  <p class="muted" id="provenance"></p>
-
-  <div id="result" hidden>
-    <section class="card">
-      <h2>Root cause</h2>
-      <p class="cause" id="cause"></p>
-      <button id="more">Read the full finding</button>
-      <div class="metrics" id="metrics"></div>
-    </section>
-    <div class="tabs" role="tablist" id="tabs"></div>
-    <div class="card" id="panel" role="tabpanel"></div>
+<main id="main" data-page="dashboard">
+  <div id="projbar" hidden>
+    <div class="title" id="title"></div>
+    <div class="banner" id="runbanner" role="status" hidden></div>
+    <ol class="flow" id="flow" aria-label="Case workflow"></ol>
   </div>
+  <div class="error" id="error" role="alert" hidden></div>
+
+  <section class="page" data-page="dashboard" hidden>
+    <h1 tabindex="-1">Dashboard</h1>
+    <div class="row" style="margin:0 0 12px">
+      <label>Search<input id="search" type="search" placeholder="Client or project" aria-label="Search projects"></label>
+      <label>Project status<select id="statusf"><option value="">All</option></select></label>
+      <label>Escalation<select id="escf"><option value="">All</option></select></label>
+    </div>
+    <div id="b-dashboard"></div>
+  </section>
+
+  <section class="page" data-page="overview" hidden><h1 tabindex="-1">Overview</h1><div id="b-overview"></div></section>
+  <section class="page" data-page="timeline" hidden><h1 tabindex="-1">Timeline</h1><div id="b-timeline"></div></section>
+  <section class="page" data-page="evidence" hidden><h1 tabindex="-1">Evidence</h1><div id="b-evidence"></div></section>
+  <section class="page" data-page="findings" hidden><h1 tabindex="-1">Findings &amp; commitments</h1><div id="b-findings"></div></section>
+
+  <section class="page" data-page="case" hidden>
+    <h1 tabindex="-1">Investigate &amp; hand off</h1>
+    <div class="cols">
+      <div>
+        <section class="panel" id="action" aria-live="polite" hidden></section>
+        <section class="panel">
+          <label>Client complaint<textarea id="complaint" maxlength="4000"></textarea></label>
+          <div class="row">
+            <label>Example wording<select id="variant"></select></label>
+            <label>Investigate as of<input type="date" id="refdate"></label>
+            <button class="primary" id="run">Investigate</button>
+          </div>
+          <p class="muted" id="provenance" role="status"></p>
+        </section>
+      </div>
+      <aside>
+        <section class="panel" id="team" hidden></section>
+        <section class="panel">
+          <h2>AI run</h2>
+          <p class="muted" id="how-summary"></p>
+          <ol class="stages" id="stages" aria-live="polite"></ol>
+          <div class="bar" id="bar"></div>
+          <div class="key" id="key"></div>
+        </section>
+      </aside>
+    </div>
+  </section>
+
+  <section class="page" data-page="report" hidden><h1 tabindex="-1">Investigation report</h1><div id="b-report"></div></section>
+  <section class="page" data-page="ask" hidden><h1 tabindex="-1">Ask Investigator</h1><div id="b-ask"></div></section>
+  <section class="page" data-page="sources" hidden><h1 tabindex="-1">Data sources</h1><div id="b-sources"></div></section>
+  <section class="page" data-page="settings" hidden><h1 tabindex="-1">Settings</h1><div id="b-settings"></div></section>
+  <section class="page" data-page="missing" hidden><h1 tabindex="-1">Not found</h1><div id="b-missing"></div></section>
 </main>
+</div>
 
-<dialog id="drawer" aria-label="Evidence"></dialog>
-
-<dialog id="modal" aria-labelledby="modal-title">
-  <div class="top"><h2 id="modal-title">Paste a live log</h2><button data-close>Close</button></div>
-  <form id="form">
-    <div class="row">
-      <label>Project<select name="project_code"></select></label>
-      <label>Channel<select name="source_channel">
-        <option>CHAT</option><option>EMAIL</option><option>TICKET</option><option>MEETING_NOTE</option></select></label>
-    </div>
-    <div class="row">
-      <label>External event id<input name="external_event_id" required maxlength="200"></label>
-      <label>Actor handle<input name="actor_handle" maxlength="200" placeholder="optional, e.g. email or @handle"></label>
-    </div>
-    <div class="row"><label>Occurred at (ISO-8601)<input name="occurred_at" required maxlength="40"></label></div>
-    <div class="row"><label>Raw content<textarea name="raw_content" required maxlength="20000" rows="5"></textarea></label></div>
-    <p class="muted">This writes a real event into the project database.</p>
-    <button class="primary" type="submit">Ingest and embed</button>
-  </form>
-  <div id="outcome" aria-live="polite"></div>
-</dialog>
+<dialog id="drawer" aria-label="Source message"></dialog>
 
 <script>
 "use strict";
@@ -159,14 +210,18 @@ function el(tag, props = {}, ...kids) {
     else if (k in node && k !== "role") node[k] = v;
     else node.setAttribute(k, v);
   }
-  node.append(...kids.flat().filter(x => x !== null && x !== undefined && x !== false));
+  node.append(...kids.flat(Infinity).filter(x => x !== null && x !== undefined && x !== false));
   return node;
 }
 const secs = v => v === undefined || v === null ? "—" : `${(+v).toFixed(2)}s`;
 const percent = v => v === undefined || v === null ? "—" : `${Math.round(v * 10) / 10}%`;
-const when = iso => iso ? iso.slice(0, 16).replace("T", " ") : "—";
-const day = iso => iso ? iso.slice(0, 10) : "—";
-const state = { scenarios: [], code: null, data: null, tab: "overview", filter: "All", running: false, load: 0 };
+const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const day = iso => iso ? dayFormat.format(new Date(iso.slice(0, 10))) : "—";
+const when = iso => iso ? `${day(iso)}, ${iso.slice(11, 16)}` : "—";
+const words = code => code ? code[0] + code.slice(1).toLowerCase().replaceAll("_", " ") : "—";
+const state = { projects: [], reports: {}, code: null, data: null, page: "dashboard", running: false, load: 0,
+  loaded: Promise.resolve(), cfilter: "All", bad: "" };
+const proj = code => state.projects.find(p => p.project_code === code);
 
 async function api(url, options) {
   const response = await fetch(url, options);
@@ -178,17 +233,19 @@ const post = body => ({ method: "POST", headers: { "Content-Type": "application/
 function showError(message) { $("error").textContent = message || ""; $("error").hidden = !message; }
 
 /* ---------- evidence refs ---------- */
-function badge(alias) {
-  const id = state.data.report.alias_map[alias];
+function badge(alias, map = state.data?.report.alias_map || {}) {
+  const id = map[alias];
   if (!id) return alias;
-  return el("button", { className: "ek", type: "button", title: "Open evidence " + alias,
+  const e = ((state.data || {}).events || {})[id];
+  const title = e ? `${words(e.source_channel)} from ${e.actor_name || "unknown"}, ${day(e.occurred_at)}` : "Open source " + alias;
+  return el("button", { className: "ek", type: "button", title, "aria-label": `Source ${alias}: ${title}`,
     onclick: e => { e.stopPropagation(); openEvidence(id, alias); } }, alias);
 }
-function rich(text) {
+function rich(text, map) {
   const out = [], refs = /\[\s*(E\d+(?:\s*,\s*E\d+)*)\s*\]|\b(E\d+)\b/g;
   let last = 0, m;
   while ((m = refs.exec(text || ""))) {
-    out.push(text.slice(last, m.index), ...(m[1] || m[2]).split(/\s*,\s*/).map(badge));
+    out.push(text.slice(last, m.index), ...(m[1] || m[2]).split(/\s*,\s*/).map(a => badge(a, map)));
     last = refs.lastIndex;
   }
   out.push((text || "").slice(last));
@@ -197,26 +254,32 @@ function rich(text) {
 
 async function openEvidence(id, alias) {
   const drawer = $("drawer");
-  const head = el("div", { className: "top" }, el("h2", {}, alias ? `Evidence ${alias}` : "Event"),
+  const head = el("div", { className: "top" }, el("h2", {}, alias ? `Source ${alias}` : "Source message"),
     el("button", { onclick: () => drawer.close() }, "Close"));
   drawer.replaceChildren(head, el("p", { className: "muted" }, "Loading…"));
   if (!drawer.open) drawer.showModal();
   try {
     const e = await api("/api/events/" + encodeURIComponent(id));
     drawer.replaceChildren(head,
-      el("p", {}, el("span", { className: "pill" }, e.source_channel), el("span", { className: "pill" }, e.event_type)),
-      el("p", {}, el("strong", {}, `${e.actor_name || "unknown"} (${e.actor_role || "unknown"})`), el("br"),
-        el("span", { className: "muted" }, when(e.occurred_at) + " · " + e.external_event_id)),
+      el("p", {}, el("strong", {}, `${e.actor_name || "Unknown sender"}${e.actor_role ? `, ${e.actor_role.length > 3 ? words(e.actor_role) : e.actor_role}` : ""}`), el("br"),
+        el("span", { className: "muted" }, `${words(e.source_channel)}, ${when(e.occurred_at)}`)),
       el("pre", {}, e.raw_content),
-      el("details", {}, el("summary", {}, "Source payload"), el("pre", {}, JSON.stringify(e.source_raw, null, 2))));
+      e.cause && el("p", {}, el("strong", {}, e.cause.agreed ? "Likely cause: " : "Possible cause: "), e.cause.summary, " ",
+        viewButton(e.cause.event_id), el("br"), el("span", { className: "muted" }, e.cause.agreed
+          ? "Two separate AI passes chose this earlier message. Check it before relying on it."
+          : "Only one AI pass chose this earlier message. Check it before relying on it.")),
+      el("details", {}, el("summary", {}, "Technical details"),
+        el("p", { className: "muted" }, `${words(e.event_type)}, ID ${e.external_event_id}`),
+        el("pre", {}, JSON.stringify(e.source_raw, null, 2))));
   } catch (err) {
     drawer.replaceChildren(head, el("p", { className: "error" }, err.message));
   }
 }
+const viewButton = id => el("button", { onclick: () => openEvidence(id) }, "View");
 
-/* ---------- pipeline ---------- */
-const STAGES = ["Ingest & Noise Filter", "Hybrid Retrieval & Causal Walk", "Investigator Synthesis", "Citation Guard"];
-const COLORS = { Embedding: "#94a3b8", SQL: "#475569", LLM: "#0f172a", Other: "#cbd5e1" };
+/* ---------- pipeline (AI run panel) ---------- */
+const STAGES = ["Filter out noise", "Find the evidence", "Write the finding", "Check the citations"];
+const COLORS = { Embedding: "#8d99b5", SQL: "#172033", LLM: "#2b4acb", Other: "#c3cad8" };
 function stage(i, status, big, ...lines) {
   $("stages").children[i].replaceWith(el("li", { className: "stage " + status }, el("b", {}, `${i + 1}. ${STAGES[i]}`),
     big ? el("span", { className: "big" }, big) : null, lines.filter(Boolean).map(t => el("div", { className: "muted" }, t))));
@@ -251,7 +314,7 @@ function verification(report) {
 function savedStages(data) {
   const { report } = data, meta = report.meta || {}, latency = meta.latency || {}, v = verification(report);
   const total = data.total_events_in_project, filtered = data.filtered_events_count;
-  stage(0, "done", `${total} → ${filtered} events`, `${noise(total, filtered)} noise reduced`,
+  stage(0, "done", `${total} → ${filtered} messages`, `${noise(total, filtered)} noise reduced`,
     latency.filter_s !== undefined && secs(latency.filter_s));
   stage(1, "done", secs((latency.embedding_s || 0) + (latency.sql_s || 0)),
     `Embedding ${secs(latency.embedding_s)} · SQL ${secs(latency.sql_s)}`,
@@ -260,124 +323,530 @@ function savedStages(data) {
     ? "Token savings not recorded" : `~${percent(meta.token_savings_pct)} token savings (est.)`, meta.model);
   const repaired = meta.guard ? meta.guard.quote_fallbacks.length : 0;
   stage(3, v.pct === 100 ? "done" : "failed", v.pct === null ? "No citations" : `${percent(v.pct)} verified`,
-    `${v.mapped} [Ek] → UUID · ${v.quotes} verbatim quotes`,
+    `${v.mapped} references · ${v.quotes} verbatim quotes`,
     repaired > 0 && `${repaired} model quotes replaced with source text`);
   timing(latency);
+  const saving = meta.token_savings_pct;
+  $("how-summary").textContent = `${filtered} of ${total} messages read, ${noise(total, filtered)} noise removed, ` +
+    (saving === undefined || saving === null ? "" : `about ${percent(saving)} fewer tokens, `) + `${secs(latency.total_s)} in total.`;
 }
 
-/* ---------- report ---------- */
-function promiseCounts(ledger) {
-  const n = test => ledger.filter(test).length;
-  return { Broken: n(p => p.status === "BROKEN"), Delayed: n(p => p.status === "DELAYED"),
-    Overdue: n(p => p.overdue), Kept: n(p => p.status === "KEPT") };
-}
-const section = (title, items) => [el("h2", {}, title), items.length
-  ? el("ul", {}, items.map(t => el("li", {}, rich(t)))) : el("p", { className: "muted" }, "None recorded.")];
+/* ---------- shared building blocks ---------- */
+const alias = p => (p.evidence_ref || "").replace(/[\[\]\s]/g, "");
+const pills = p => [el("span", { className: "pill " + p.status }, words(p.status)),
+  p.overdue ? el("span", { className: "pill OVERDUE" }, "Overdue") : null];
+const bullets = items => items && items.length ? el("ul", { className: "plain" }, items.map(t => el("li", {}, rich(t))))
+  : el("p", { className: "muted" }, "None recorded.");
 const table = (heads, rows) => el("div", { className: "scroll" }, el("table", {},
   el("thead", {}, el("tr", {}, heads.map(h => el("th", { scope: "col" }, h)))),
   el("tbody", {}, rows.map(cells => el("tr", {}, cells.map(c => el("td", {}, c)))))));
+const srcPill = kind => el("span", { className: "pill src " + kind }, kind === "ai" ? "AI-written" : "From records");
+const panel = (title, kind, ...kids) => el("section", { className: "panel" },
+  el("h2", {}, title, kind ? srcPill(kind) : null), ...kids);
+const note = text => el("p", { className: "muted" }, text);
+const link = (href, text) => el("a", { href }, text);
+const noReport = () => el("p", { className: "muted" }, "No investigation yet for this project. ",
+  link(`#/p/${state.code}/case`, "Start one on the Investigate page"), ".");
+const PILL = { Overdue: "OVERDUE", Completed: "KEPT", "In Progress": "DELAYED" };
+const statusPill = s => el("span", { className: "pill " + (PILL[s] || "") }, s);
+const missedPromises = report => report.promises_ledger
+  .filter(p => p.overdue || p.status === "BROKEN" || p.status === "DELAYED")
+  .sort((x, y) => (x.due_date || "9999").localeCompare(y.due_date || "9999"));
+const track = steps => el("ol", { className: "track" }, steps.map(s => {
+  const id = state.data.report.alias_map[s.event_ref];
+  return el("li", { onclick: () => id && openEvidence(id, s.event_ref) },
+    el("time", { dateTime: s.occurred_at || "" }, day(s.occurred_at)),
+    el("div", {}, el("strong", {}, rich(s.role_in_chain)), " ", badge(s.event_ref), el("div", {}, rich(s.summary))));
+}));
+const asOf = d => `Report from ${when(d.created_at)}, as of ${day(d.reference_date)}.`;
 
-const TABS = {
-  overview: ["Overview & Gaps", ({ report }) => [el("h2", {}, "Summary"), el("p", {}, rich(report.root_cause.summary)),
-    section("Contributing factors", report.root_cause.contributing_factors),
-    section("Communication gaps", report.root_cause.communication_gaps)]],
-  timeline: ["Causal Timeline", ({ report }) => [el("ol", { className: "track" }, report.causal_timeline.map(s => {
-    const id = report.alias_map[s.event_ref];
-    return el("li", { onclick: () => id && openEvidence(id, s.event_ref) },
-      el("div", { className: "muted" }, when(s.occurred_at), " ", badge(s.event_ref)),
-      el("strong", {}, rich(s.role_in_chain)), el("div", {}, rich(s.summary)));
-  }))]],
-  promises: ["Promises Ledger", ({ report }) => {
-    const ledger = report.promises_ledger;
-    const tests = { All: () => true, Overdue: p => p.overdue, Broken: p => p.status === "BROKEN",
-      Delayed: p => p.status === "DELAYED", Kept: p => p.status === "KEPT" };
-    const rows = ledger.filter(tests[state.filter]);
-    return [el("div", { className: "seg", role: "group", "aria-label": "Filter promises" }, Object.keys(tests).map(name =>
-      el("button", { "aria-pressed": name === state.filter, onclick: () => { state.filter = name; renderTab(); } },
-        `${name} ${ledger.filter(tests[name]).length}`))),
-      rows.length ? table(["Description", "Promised by", "Promised at", "Due date", "Status", "Source"], rows.map(p =>
-        [p.description, p.promised_by, el("span", { className: "date" }, day(p.promised_at)), el("span", { className: "date" }, day(p.due_date)),
-          [el("span", { className: "pill " + p.status }, p.status),
-            p.overdue ? el("span", { className: "pill OVERDUE" }, "OVERDUE") : null],
-          badge((p.evidence_ref || "").replace(/[\[\]\s]/g, ""))])) : el("p", { className: "muted" }, "No promises here.")];
-  }],
-  evidence: ["Evidence & Telemetry", data => {
-    const cited = new Set(Object.values(data.report.alias_map));
-    const byChannel = c => [...cited].filter(id => data.events[id] && data.events[id].source_channel === c).length;
-    return [el("h2", {}, "Cited evidence"),
-      table(["Ref", "When", "Channel", "Actor", "Summary"], Object.entries(data.report.alias_map).map(([alias, id]) => {
-        const e = data.events[id] || {};
-        return [badge(alias), when(e.occurred_at), e.source_channel || "—", e.actor_name || "unknown", e.summary || "—"];
-      })),
-      el("h2", { style: "margin-top:28px" }, "Telemetry: raw vs. filtered"),
-      el("p", { className: "muted" }, `${data.total_events_in_project} events in the project at run time, ` +
-        `${data.filtered_events_count} sent to the model. Channel counts are as stored now.`),
-      table(["Channel", "Raw events", "Noise filtered at ingestion", "Signal", "Cited in report"], data.channels.map(c =>
-        [c.channel, c.total, c.noise, c.total - c.noise, byChannel(c.channel)]))];
-  }],
-};
-function renderTab() {
-  $("tabs").replaceChildren(...Object.entries(TABS).map(([key, [label]]) => el("button", { role: "tab",
-    "aria-selected": key === state.tab, onclick: () => { state.tab = key; renderTab(); } }, label)));
-  $("panel").replaceChildren(...TABS[state.tab][1](state.data).flat(2));
+/* ---------- case workflow (check, hand off, resolve) ---------- */
+const FLOW = [["Complaint received", "Client message"], ["AI investigation", "Local model"], ["Human check", "Is the report right?"],
+  ["Hand off", "Give it an owner"], ["Resolve", "Fix, reply, close"]];
+function caseStep(data) {
+  if (!data) return 1;
+  if (data.status === "CLOSED") return 5;
+  if (data.status === "RESOLVED" || data.workflow.owner) return 4;
+  return data.workflow.approved_at ? 3 : 2;
 }
+const STATUS = ["", "Not investigated", "Needs check", "Needs owner", "In progress", "Closed"];
+const statusLabel = data => data && data.status === "RESOLVED" ? "Resolved" : STATUS[caseStep(data)];
+
+function renderFlow(data) {
+  const now = caseStep(data);
+  $("flow").replaceChildren(...FLOW.map(([name, hint], i) => el("li",
+    { className: i < now ? "done" : i === now ? "now" : "", "aria-current": i === now ? "step" : "false" },
+    el("b", {}, `${i + 1}. ${name}`), hint)));
+}
+const roles = { CLIENT: "Client", PM: "Project manager", TECH_LEAD: "Tech lead", DEV: "Developer", QA: "QA", STAKEHOLDER: "Stakeholder" };
+// suggested team: the busiest PM (talks to the client) and tech lead (fixes it) on this project
+const suggested = team => [["PM", "Owns the client reply"], ["TECH_LEAD", "Owns the technical fix"]]
+  .map(([role, duty]) => { const person = team.find(t => t.role === role); return person && { ...person, duty }; }).filter(Boolean);
+
+function renderTeam(data) {
+  const mine = name => missedPromises(data.report).filter(p => p.promised_by.startsWith(name + " (")).length;
+  $("team").replaceChildren(el("h2", {}, "Who should handle this"),
+    ...suggested(data.team).map(t => el("div", { className: "person" },
+      el("strong", {}, t.name), ` ${roles[t.role]}`, el("div", {}, t.duty),
+      el("div", { className: "muted" }, `${t.messages} relevant messages, last on ${day(t.last_seen)}` +
+        (mine(t.name) ? `, made ${mine(t.name)} of the missed promises` : "")))),
+    el("details", {}, el("summary", { className: "muted" }, "Everyone seen on this project"),
+      data.team.map(t => el("div", { className: "muted" }, `${t.name}, ${roles[t.role] || t.role}, last on ${day(t.last_seen)}`))));
+  $("team").hidden = false;
+}
+
+function handoffText(data) {
+  const s = proj(data.project_code);
+  return [`Escalation: ${s.client_name}, ${s.project_name}`, `Owner: ${data.workflow.owner}`,
+    data.workflow.note ? `Note: ${data.workflow.note}` : null, "", "Client wrote:", data.complaint_text, "",
+    "What went wrong:", data.report.root_cause.summary, "", "Promises missed or moved:",
+    ...missedPromises(data.report).map(p => `- ${p.description} (due ${day(p.due_date)})`)].filter(x => x !== null).join("\n");
+}
+
+async function act(action, extra = {}) {
+  const data = state.data;
+  showError("");
+  try {
+    Object.assign(data, await api("/api/workflow", post({ id: data.id, action, ...extra })));
+    if (state.data !== data) return;
+    renderFlow(data); renderAction(data); renderTitle();
+    const next = $("action").querySelector("input, select, button");
+    if (next) next.focus();
+  } catch (err) { showError(err.message); }
+}
+
+function renderAction(data) {
+  const button = (label, onclick, primary) => el("button", { className: primary ? "primary" : "", onclick }, label);
+  const step = caseStep(data), flow = data.workflow;
+  let body;
+  if (step === 2) {
+    const v = verification(data.report);
+    const approve = button("Approve report", () => act("approve"), true);
+    approve.disabled = true;
+    const checks = el("div", { className: "checks", onchange: () => {
+      approve.disabled = [...checks.querySelectorAll("input")].some(box => !box.checked); } },
+      ["I opened the sources and the explanation matches them",
+        "The list of missed promises is correct",
+        v.pct === 100 ? "Nothing important is missing" : "I checked the citations the AI could not verify"]
+        .map(text => el("label", {}, el("input", { type: "checkbox" }), text)));
+    body = [el("h2", {}, "Next: check the AI report"), checks, approve,
+      el("p", { className: "muted" }, "Wrong or incomplete? Change the complaint, then investigate again.")];
+  } else if (step === 3) {
+    const lead = suggested(data.team)[0];
+    const owner = el("select", {}, data.team.map(t => el("option", { value: t.name }, `${t.name} (${roles[t.role] || t.role})`)));
+    if (lead) owner.value = lead.name;
+    const noteInput = el("input", { maxLength: 2000, placeholder: "e.g. Reply to the client by end of day" });
+    body = [el("h2", {}, "Next: hand off to an owner"), el("div", { className: "row" },
+      el("label", {}, "Owner", owner), el("label", {}, "Note (optional)", noteInput),
+      button("Assign", () => act("assign", { owner: owner.value, note: noteInput.value }), true))];
+  } else if (data.status === "INVESTIGATING" || data.status === "OPEN") {
+    const copy = button("Copy hand-off note", async () => {
+      try { await navigator.clipboard.writeText(handoffText(data)); copy.textContent = "Copied"; }
+      catch { showError("The browser blocked copying."); }
+    });
+    body = [el("h2", {}, `With ${flow.owner}`), flow.note ? el("p", {}, flow.note) : null,
+      el("p", { className: "muted" }, "Nothing is sent automatically. Copy the note into chat or email."),
+      el("div", { className: "row" }, copy, button("Mark resolved", () => act("resolve"), true))];
+  } else {
+    body = [el("h2", {}, data.status === "CLOSED" ? "Case closed" : "Resolved: confirm with the client, then close"),
+      el("div", { className: "row" }, button("Reopen", () => act("reopen")),
+        data.status === "RESOLVED" ? button("Close case", () => act("close"), true) : null)];
+  }
+  const done = { approve: "Report approved", assign: "Assigned", resolve: "Resolved", close: "Closed", reopen: "Reopened" };
+  $("action").replaceChildren(...[...body, flow.history && el("ul", { className: "history" }, flow.history.map(h =>
+    el("li", {}, `${done[h.action]}${h.owner ? " to " + h.owner : ""}, ${when(new Date(Date.parse(h.at) + 7 * 3600e3).toISOString())}`)))]
+    .filter(Boolean));
+  $("action").hidden = false;
+}
+
+function renderTitle() {
+  const p = proj(state.code);
+  if (!p) return;
+  const data = state.data && state.data.project_code === state.code ? state.data : null;
+  $("title").replaceChildren(el("strong", {}, `${p.client_name}: ${p.project_name}`), el("span", { className: "muted" }, p.project_code),
+    el("span", { className: "pill" }, statusLabel(data)));
+}
+
+// the stored report arrived: fill the parts of the Investigate page that show it
 function render(data) {
-  state.data = data; state.filter = "All"; state.tab = "overview";
-  const { report } = data, v = verification(report), p = promiseCounts(report.promises_ledger);
+  state.data = data;
+  state.reports[data.project_code] = data;
   savedStages(data);
-  $("provenance").textContent = `Saved report · run ${when(data.created_at)} · ${(report.meta || {}).model || "unknown model"} · ` +
-    `reference date ${data.reference_date || "—"} · for: “${data.complaint_text.slice(0, 90)}…”`;
-  $("cause").replaceChildren(...rich(report.root_cause.summary));
-  const metric = (label, value, note) => el("div", {}, el("span", { className: "muted" }, label),
-    el("strong", {}, value), note ? el("span", { className: "muted" }, note) : null);
-  const saving = (report.meta || {}).token_savings_pct;
-  $("metrics").replaceChildren(
-    metric("Noise reduction", noise(data.total_events_in_project, data.filtered_events_count)),
-    metric("Token savings", percent(saving), saving === undefined || saving === null ? "not recorded" : "estimate"),
-    el("div", {}, el("span", { className: "muted" }, "Promises"), el("div", {}, Object.entries(p).map(([name, n]) =>
-      el("span", { className: "pill " + (n ? name.toUpperCase() : "") }, `${n} ${name}`)))),
-    metric("Verified citations", percent(v.pct), `${v.mapped} refs · ${v.quotes} quotes`));
-  renderTab();
-  $("result").hidden = false;
+  $("provenance").textContent = asOf(data);
+  renderFlow(data); renderAction(data); renderTeam(data); renderTitle();
+}
+
+// hide everything that belongs to the previous case or the previous report
+function clearCase() {
+  for (const id of ["action", "team"]) $(id).hidden = true;
+  renderFlow(null);
 }
 
 async function loadReport(code) {
   const ticket = ++state.load;
-  $("result").hidden = true; $("provenance").textContent = "Loading…"; resetStages();
+  clearCase(); $("provenance").textContent = "Loading…"; resetStages(); $("how-summary").textContent = "";
+  state.data = null; renderTitle();
   try {
     const data = await api("/api/reports/" + code);
-    if (ticket === state.load) { $("provenance").textContent = ""; render(data); }
+    if (ticket !== state.load) return;
+    $("complaint").value = data.complaint_text;
+    $("variant").value = data.complaint_text; // matches an example, else falls to "Your own text"
+    if ($("variant").selectedIndex < 0) $("variant").value = "";
+    if (data.reference_date) $("refdate").value = data.reference_date;
+    render(data);
   } catch (err) {
     if (ticket !== state.load) return;
-    $("provenance").textContent = err.status === 404 ? "No saved report yet. Run an investigation." : "";
+    $("provenance").textContent = err.status === 404 ? "No report for this client yet. Press Investigate to create one." : "";
     if (err.status !== 404) showError(err.message);
   }
 }
 
-function selectScenario(code) {
-  const s = state.scenarios.find(x => x.project_code === code);
-  state.code = code;
-  [...$("scenarios").children].forEach(b => b.setAttribute("aria-pressed", b.textContent === code));
-  const texts = [s.complaint_text, ...s.client_vocabulary_variants];
-  $("variant").replaceChildren(...texts.map((t, i) => el("option", { value: t }, i ? `Client variant ${i}` : "Primary complaint")),
-    el("option", { value: "" }, "Custom text"));
-  $("complaint").value = s.complaint_text;
-  $("refdate").value = s.reference_date;
+function selectProject(code) {
+  const p = proj(code);
+  state.code = code; state.cfilter = "All";
+  const texts = p.complaint_text ? [p.complaint_text, ...(p.client_vocabulary_variants || [])] : [];
+  $("variant").replaceChildren(...texts.map((t, i) => el("option", { value: t }, i ? `Alternative ${i}` : "Formal escalation")),
+    el("option", { value: "" }, "Your own text"));
+  $("complaint").value = p.complaint_text || "";
+  $("refdate").value = p.reference_date || "";
   showError("");
-  loadReport(code);
+  state.loaded = loadReport(code);
+}
+
+/* ---------- router: one page at a time, state survives page changes ---------- */
+const PAGES = { overview: ["Overview", overviewPage], timeline: ["Timeline", timelinePage], evidence: ["Evidence", evidencePage],
+  findings: ["Findings & commitments", findingsPage], case: ["Investigate & hand off", casePage],
+  report: ["Report", reportPage], ask: ["Ask Investigator", askPage], sources: ["Data sources", sourcesPage] };
+const TITLES = { dashboard: "Dashboard", settings: "Settings", missing: "Not found",
+  ...Object.fromEntries(Object.entries(PAGES).map(([k, [label]]) => [k, label])) };
+
+function parseRoute() {
+  const raw = location.hash.replace(/^#\/?/, ""), parts = raw.split("/").filter(Boolean).map(decodeURIComponent);
+  if (!parts.length) return { page: "dashboard" };
+  if (parts[0] === "settings" && parts.length === 1) return { page: "settings" };
+  if (parts[0] === "p" && parts[1] && (parts.length < 3 || PAGES[parts[2]]) && parts.length <= 3)
+    return { page: parts[2] || "overview", code: parts[1] };
+  return { page: "missing", bad: raw };
+}
+function route() {
+  const r = parseRoute();
+  if (state.running && r.code && r.code !== state.code) { location.replace(`#/p/${state.code}/case`); return; }
+  if (r.code && !proj(r.code)) { r.bad = r.code; r.page = "missing"; delete r.code; }
+  state.bad = r.bad || "";
+  if (r.code && r.code !== state.code) selectProject(r.code);
+  state.page = r.page;
+  document.querySelectorAll("section[data-page]").forEach(s => { s.hidden = s.dataset.page !== r.page; });
+  $("projbar").hidden = !r.code; $("main").dataset.page = r.page;
+  buildNav(r);
+  document.title = `${TITLES[r.page]} · The Investigator`;
+  renderPage();
+  document.querySelector(`section[data-page="${r.page}"] h1`).focus({ preventScroll: true });
+}
+function buildNav(r) {
+  const item = (href, label, here) => el("a", { href, "aria-current": here ? "page" : "false" }, label);
+  $("nav").replaceChildren(item("#/", "Dashboard", r.page === "dashboard"),
+    ...(r.code ? [el("h2", {}, proj(r.code).client_name),
+      ...Object.entries(PAGES).map(([k, [label]]) => item(`#/p/${r.code}/${k}`, label, r.page === k))] : []),
+    el("h2", {}, "App"), item("#/settings", "Settings", r.page === "settings"));
+}
+function renderPage() {
+  const page = state.page;
+  if (page === "dashboard") dashboardPage();
+  else if (page === "settings") settingsPage();
+  else if (page === "missing") $("b-missing").replaceChildren(note(`Nothing at "${state.bad}". `), link("#/", "Back to the dashboard"));
+  else PAGES[page][1]();
+}
+// fill a page body once the stored report is loaded; a slow answer for an old page or project is dropped
+async function fill(page, build) {
+  const code = state.code, box = $("b-" + page);
+  box.replaceChildren(note("Loading…"));
+  try {
+    await state.loaded;
+    const nodes = await build();
+    if (state.code === code && state.page === page) box.replaceChildren(...[nodes].flat(3).filter(Boolean));
+  } catch (err) {
+    if (state.code === code && state.page === page) box.replaceChildren(el("p", { className: "error" }, err.message));
+  }
+}
+
+/* ---------- dashboard ---------- */
+let dashTicket = 0;
+async function dashboardPage() {
+  const ticket = ++dashTicket;
+  const q = new URLSearchParams({ q: $("search").value, status: $("statusf").value, escalation: $("escf").value });
+  try {
+    const list = await api("/api/projects?" + q);
+    if (state.page !== "dashboard" || ticket !== dashTicket) return;
+    for (const p of list) { const known = proj(p.project_code); known ? Object.assign(known, p) : state.projects.push(p); }
+    $("b-dashboard").replaceChildren(list.length ? table(["Project", "Customer", "Project status", "Case stage", "Last activity",
+      "Open commitments", "Unresolved issues"], list.map(p => {
+      const locked = state.running && p.project_code !== state.code;  // one model job at a time
+      const report = state.reports[p.project_code];
+      return [locked ? el("span", { className: "muted", title: "An investigation is running" }, p.project_name)
+          : link(`#/p/${p.project_code}/overview`, p.project_name),
+        p.client_name, words(p.status), report ? statusLabel(report) : words(p.escalation_status),
+        el("span", { className: "date" }, when(p.last_activity)), p.open_commitments,
+        p.unresolved_issues ?? el("span", { className: "muted" }, "not recorded")];
+    })) : note("No projects match."));
+  } catch (err) { showError(err.message); }
+}
+
+/* ---------- overview ---------- */
+const trustLine = d => {
+  const v = verification(d.report);
+  return el("p", { className: "trust" + (v.pct === 100 ? "" : " warn") }, v.pct === 100
+    ? `✓ All ${v.mapped} source references and ${v.quotes} quotes match the stored messages.`
+    : v.pct === null ? "This report cites no sources. Verify it by hand before using it."
+    : `Only ${percent(v.pct)} of citations could be verified. Check the sources before using this.`);
+};
+const commitmentRows = items => items.map(c => [c.description, c.promised_by || "Unknown",
+  el("span", { className: "date" }, day(c.due_date)), statusPill(c.status), viewButton(c.source_event_id)]);
+function overviewPage() {
+  fill("overview", async () => {
+    const code = state.code, d = state.data;
+    const [o, items, found] = await Promise.all(["overview", "commitments", "issues"].map(k => api(`/api/projects/${code}/${k}`)));
+    const m = o.metrics, tile = (label, n, sub) => el("div", {}, el("b", {}, n), label, sub ? el("div", { className: "muted" }, sub) : null);
+    const open = items.filter(c => c.status !== "Completed" && c.status !== "Cancelled");
+    const issues = found.issues.filter(i => i.status !== "Resolved");
+    return [el("div", { className: "metrics" }, tile("Total events", m.total_events, `${m.signal_events} carry signal`),
+        tile("Commitments", m.total_commitments), tile("Overdue commitments", m.overdue_commitments),
+        tile("Unresolved issues", m.unresolved_issues ?? "—", m.unresolved_issues === null ? "not investigated yet" : null),
+        tile("Unverified", m.unverified_commitments, "kept, no proof found")),
+      el("div", { className: "two" },
+        panel("Situation and escalation reason", "ai", d ? [note(asOf(d)),
+          el("p", {}, el("strong", {}, "Client complaint: "), d.complaint_text),
+          el("p", { className: "cause" }, rich(d.report.root_cause.summary)), trustLine(d),
+          d.report.root_cause.contributing_factors.length ? [el("h2", {}, "Contributing factors"),
+            bullets(d.report.root_cause.contributing_factors)] : null] : noReport()),
+        panel("Key historical events", "ai", d ? [d.report.causal_timeline.length ? track(d.report.causal_timeline.slice(0, 6))
+            : note("None recorded."), note("Chosen by the AI; dates come from the database. "), link(`#/p/${code}/timeline`, "Full timeline")]
+          : noReport())),
+      el("div", { className: "two" },
+        panel("Latest reported blockers", "rec", o.blockers.length ? table(["When", "From", "Blocker", ""], o.blockers.map(b =>
+            [el("span", { className: "date" }, when(b.occurred_at)), b.actor_name || "Unknown", b.summary, viewButton(b.id)]))
+          : note("None recorded."), note("The data does not say whether a blocker was cleared afterwards.")),
+        panel("Outstanding commitments", "rec", open.length ? table(["Promise", "Promised by", "Due", "Status", "Source"],
+            commitmentRows(open.slice(0, 8))) : note("None outstanding."),
+          open.length > 8 ? note(`Showing 8 of ${open.length}. `) : null, link(`#/p/${code}/findings`, "All commitments and issues"))),
+      panel("Unresolved issues", "ai", !found.investigated ? noReport() : issues.length ? table(["Issue", "Latest update", "Owner", "Status", "Source"],
+        issues.slice(0, 5).map(i => [i.description, el("span", { className: "date" }, day(i.latest_update_at)),
+          i.owner || el("span", { className: "muted" }, "Not shown in the evidence"), el("span", { className: "pill" }, i.status),
+          i.event_id ? viewButton(i.event_id) : "—"])) : note("The last report found no separate issues."))];
+  });
+}
+
+/* ---------- timeline ---------- */
+const hist = { code: null };
+const resetHist = code => Object.assign(hist, { code, channel: "", type: "", actor: "", from: "", to: "", page: 0, total: 0, events: [], actors: [] });
+async function moreHistory() {
+  const code = state.code, q = new URLSearchParams({ page: hist.page + 1 });
+  for (const k of ["channel", "type", "actor", "from"]) if (hist[k]) q.set(k, hist[k]);
+  if (hist.to) q.set("to", new Date(Date.parse(hist.to) + 864e5).toISOString().slice(0, 10));  // the API end is exclusive
+  const r = await api(`/api/projects/${code}/timeline?` + q);
+  if (state.code !== code) return;
+  hist.page = r.page; hist.total = r.total; hist.actors = r.actors; hist.events.push(...r.events);
+}
+async function timelinePage() {
+  const code = state.code, box = $("b-timeline");
+  if (hist.code !== code) resetHist(code);
+  if (!hist.page) {
+    box.replaceChildren(note("Loading…"));
+    try { await moreHistory(); } catch (err) { box.replaceChildren(el("p", { className: "error" }, err.message)); return; }
+  }
+  if (state.code !== code || state.page !== "timeline") return;
+  const reload = () => { hist.events = []; hist.page = 0; timelinePage(); };
+  const pick = (label, key, options) => {
+    const s = el("select", {}, options.map(([v, t]) => el("option", { value: v }, t)));
+    s.value = hist[key]; s.onchange = () => { hist[key] = s.value; reload(); };
+    return el("label", {}, label, s);
+  };
+  const date = (label, key) => {
+    const i = el("input", { type: "date" }); i.value = hist[key]; i.onchange = () => { hist[key] = i.value; reload(); };
+    return el("label", {}, label, i);
+  };
+  const types = ["PROMISE", "BLOCKER", "SCOPE_CHANGE", "DECISION", "STATUS_UPDATE", "COMPLAINT"];
+  box.replaceChildren(el("div", { className: "row", style: "margin:0 0 10px" },
+      pick("Source", "channel", [["", "All sources"], ...["EMAIL", "CHAT", "TICKET", "MEETING_NOTE"].map(c => [c, words(c)])]),
+      pick("Type", "type", [["", "All types"], ...types.map(t => [t, words(t)])]),
+      pick("Person", "actor", [["", "Everyone"], ...hist.actors.map(a => [a, a])]),
+      date("From", "from"), date("To (included)", "to")),
+    note(`${hist.events.length} of ${hist.total} messages, oldest first. Noise left out. Everything here is read from stored messages.`),
+    hist.events.length ? table(["When", "From", "Source", "Type", "Summary", "Message ID", ""], hist.events.map(e =>
+      [el("span", { className: "date" }, when(e.occurred_at)), e.actor_name || "Unknown", words(e.source_channel), words(e.event_type),
+        e.summary || "—", el("span", { className: "muted" }, e.external_event_id), viewButton(e.id)]))
+      : el("p", { className: "muted" }, "No messages match."),
+    hist.events.length < hist.total ? el("button", { style: "margin-top:10px", onclick: async e => {
+      e.target.disabled = true;
+      try { await moreHistory(); } catch (err) { showError(err.message); }
+      timelinePage(); } }, "Load more") : null);
+}
+
+/* ---------- evidence ---------- */
+function evidencePage() {
+  fill("evidence", () => {
+    const data = state.data;
+    if (!data) return noReport();
+    const cited = new Set(Object.values(data.report.alias_map));
+    const byChannel = c => [...cited].filter(id => data.events[id] && data.events[id].source_channel === c).length;
+    return [panel("Messages the report cites", "rec", note("Open one to read the original message."),
+        table(["Source", "Sent", "Channel", "Sender", "Role", "Summary"], Object.entries(data.report.alias_map).map(([a, id]) => {
+          const e = data.events[id] || {};
+          return [badge(a), when(e.occurred_at), words(e.source_channel), e.actor_name || "Unknown",
+            e.actor_role ? roles[e.actor_role] || e.actor_role : "—", e.summary || "—"];
+        }))),
+      panel("Noise filtered by source", "rec", note(`${data.total_events_in_project} messages in the project at run time, ` +
+          `${data.filtered_events_count} sent to the model. Counts by source cover messages up to the report's date.`),
+        table(["Source", "All messages", "Noise", "Kept", "Cited"], data.channels.map(c =>
+          [words(c.channel), c.total, c.noise, c.total - c.noise, byChannel(c.channel)])))];
+  });
+}
+
+/* ---------- findings & commitments ---------- */
+function findingsPage() {
+  fill("findings", async () => {
+    const code = state.code, d = state.data;
+    const [items, found] = await Promise.all(["commitments", "issues"].map(k => api(`/api/projects/${code}/${k}`)));
+    const box = el("div");
+    const draw = () => {
+      const names = ["All", ...new Set(items.map(c => c.status))];
+      if (!names.includes(state.cfilter)) state.cfilter = "All";
+      const rows = items.filter(c => state.cfilter === "All" || c.status === state.cfilter);
+      box.replaceChildren(el("div", { className: "seg", role: "group", "aria-label": "Filter commitments" }, names.map(name =>
+          el("button", { "aria-pressed": name === state.cfilter, onclick: () => { state.cfilter = name; draw();
+            box.querySelector("[aria-pressed=true]").focus(); } },
+            `${name} ${name === "All" ? items.length : items.filter(c => c.status === name).length}`))),
+        rows.length ? table(["Promise", "Promised by", "Promised on", "Due", "Status", "Source", "Proof it was done"], rows.map(c =>
+          [c.description, c.promised_by || "Unknown", el("span", { className: "date" }, day(c.created_at)),
+            el("span", { className: "date" }, day(c.due_date)), statusPill(c.status), viewButton(c.source_event_id),
+            c.resolution_event_id ? viewButton(c.resolution_event_id)
+              : el("span", { className: "muted" }, c.stored_status === "KEPT" ? "No message found" : "—")]))
+          : note("No commitments match."),
+        note(`Judged as of today. A passed deadline shows as Overdue, never as Completed. Unverified means marked kept but no message proves it. ` +
+          (d ? `The saved report judges overdue as of ${day(d.reference_date)}, so its list can differ.` : "")));
+    };
+    draw();
+    const issueTable = !found.investigated ? noReport() : found.issues.length ? table(
+      ["Issue", "First reported", "Latest update", "Owner", "Status", "First message", "Latest message"], found.issues.map(i =>
+        [i.description, el("span", { className: "date" }, day(i.first_reported_at)), el("span", { className: "date" }, day(i.latest_update_at)),
+          i.owner || el("span", { className: "muted" }, "Not shown in the evidence"),
+          el("span", { className: "pill " + (i.status === "Open" ? "OVERDUE" : "") }, i.status),
+          i.event_id ? viewButton(i.event_id) : "—", i.latest_event_id ? viewButton(i.latest_event_id) : "—"]))
+      : note("The last report found no separate issues, or it predates issue tracking. Investigate again to refresh.");
+    return [panel("Commitments", "rec", box), panel("Issues", "ai", issueTable,
+        found.investigated ? note("Written by the AI from cited messages. Owners appear only when a message names them.") : null),
+      d ? el("div", { className: "two" }, panel("Contributing factors", "ai", bullets(d.report.root_cause.contributing_factors)),
+        panel("Communication gaps", "ai", bullets(d.report.root_cause.communication_gaps))) : null];
+  });
+}
+
+/* ---------- investigate & hand off (static panels live in the page) ---------- */
+function casePage() {}
+
+/* ---------- report: the brief's seven questions ---------- */
+function reportPage() {
+  fill("report", () => {
+    const d = state.data;
+    if (!d) return noReport();
+    const r = d.report, flow = d.workflow;
+    const people = [...new Set(Object.values(d.events).filter(e => e.actor_name).map(e =>
+      e.actor_role ? `${e.actor_name} (${roles[e.actor_role] || e.actor_role})` : e.actor_name))].sort();
+    const checked = flow.approved_at ? `Checked and approved by a person on ${day(flow.approved_at)}${flow.owner ? `; owner ${flow.owner}` : ""}.`
+      : "Not yet checked by a person: treat the AI-written parts as unverified.";
+    const old = note("This report predates this section. Investigate again to add it.");
+    const issues = (r.issues || []).filter(i => i.status !== "Resolved");
+    return [el("p", {}, el("strong", {}, "Complaint: "), d.complaint_text),
+      note(`${asOf(d)} ${checked} Sections marked "From records" are read from stored data; "AI-written" sections cite messages and must be checked against them.`),
+      el("p", { className: "noprint" }, el("a", { href: `/api/reports/${d.project_code}/export`, download: "" }, "Download report (Markdown)"),
+        " · ", el("a", { href: "#", onclick: e => { e.preventDefault(); window.print(); } }, "Print / save as PDF")),
+      trustLine(d),
+      panel("1. What happened", "ai", el("p", { className: "cause" }, rich(r.root_cause.summary)), track(r.causal_timeline)),
+      panel("2. Who was involved", "rec", people.length ? el("p", {}, people.join(", ")) : note("None recorded.")),
+      panel("3. What was promised", "rec", r.promises_ledger.length ? table(["Promise", "Promised by", "Promised on", "Due", "Status", "Source"],
+        r.promises_ledger.map(p => [p.description, p.promised_by, el("span", { className: "date" }, day(p.promised_at)),
+          el("span", { className: "date" }, day(p.due_date)), pills(p), badge(alias(p))])) : note("None recorded.")),
+      panel("4. What was delivered", "rec", "delivered" in r ? [bullets(r.delivered), note("Kept commitments only, read from the records.")] : old),
+      panel("5. What went wrong", "ai", el("h2", {}, "Contributing factors"), bullets(r.root_cause.contributing_factors),
+        el("h2", {}, "Communication gaps"), bullets(r.root_cause.communication_gaps)),
+      panel("6. What remains unresolved", "ai", "issues" in r ? (issues.length ? table(["Issue", "Owner", "Status", "Source"], issues.map(i =>
+        [i.description, i.owner || el("span", { className: "muted" }, "Not shown in the evidence"), i.status,
+          i.event_id ? viewButton(i.event_id) : "—"])) : note("None recorded.")) : old),
+      panel("7. Next actions", "ai", "next_actions" in r ? [bullets(r.next_actions), note("Suggestions, not facts.")] : old,
+        el("h2", {}, "What the evidence does not settle"), "missing_information" in r ? bullets(r.missing_information) : old)];
+  });
+}
+
+/* ---------- ask investigator ---------- */
+const asks = {};  // per project: the questions asked so far, newest last
+const EXAMPLES = ["Who promised to resolve the issue?", "What was the original delivery deadline?", "Why did the customer escalate?",
+  "Were there conflicting statements?", "Which actions are still pending?"];
+function askPage() {
+  fill("ask", () => {
+    const code = state.code, list = asks[code] ||= [];
+    const input = el("input", { maxLength: 1000, style: "flex:1;min-width:240px", "aria-label": "Question",
+      placeholder: "e.g. Who promised to deliver the dashboard, and by when?" });
+    const go = el("button", { className: "primary", type: "submit" }, "Ask");
+    const form = el("form", { className: "row", style: "margin:0 0 8px", onsubmit: async e => {
+      e.preventDefault();
+      if (!input.value.trim() || state.running) return;
+      go.disabled = true; go.textContent = "Asking…"; showError("");
+      try { list.push(await api("/api/ask", post({ project_code: code, question: input.value }))); }
+      catch (err) { showError(err.message); }
+      if (state.code === code && state.page === "ask") askPage();
+    } }, input, go);
+    return [form, el("div", { className: "seg" }, EXAMPLES.map(q => el("button", { type: "button", onclick: () => { input.value = q; input.focus(); } }, q))),
+      ...list.slice().reverse().map(a => el("div", { className: "panel" }, el("strong", {}, a.question), el("p", {}, rich(a.answer, a.alias_map)),
+        a.evidence_citations && a.evidence_citations.length ? el("ul", { className: "plain" }, a.evidence_citations.map(c =>
+          el("li", {}, badge(c.event_ref, a.alias_map), ` "${c.verbatim_quote}"`))) : null,
+        Object.keys(a.alias_map).length ? null : el("p", { className: "warn" }, "No sources are cited. Do not rely on this answer."),
+        note(`${a.context_items} messages retrieved, ${a.model}. AI-written; answers are not saved.`))),
+      note("Answers use only retrieved messages and cite them. Click a reference to read the original.")];
+  });
+}
+
+/* ---------- data sources ---------- */
+function sourcesPage() {
+  fill("sources", async () => {
+    const rows = await api(`/api/projects/${state.code}/sources`);
+    return [table(["Source", "Stored", "Noise (filtered out)", "Kept", "Latest message"],
+        rows.map(c => [words(c.channel), c.total, c.total ? `${c.noise} (${percent(100 * c.noise / c.total)})` : 0, c.kept,
+          el("span", { className: "date" }, when(c.last_at))])),
+      note("Messages are loaded from the project's exported emails, chats, tickets and meeting notes. There are no live connections to mail or chat systems.")];
+  });
+}
+
+/* ---------- settings ---------- */
+async function settingsPage() {
+  const box = $("b-settings");
+  box.replaceChildren(note("Loading…"));
+  try {
+    const c = await api("/api/settings");
+    if (state.page !== "settings") return;
+    box.replaceChildren(table(["Setting", "Value"], [["Investigation model", c.investigator_model],
+      ["Embedding model", `${c.embedding_model} (${c.embedding_dims} dims)`],
+      ["Model server (Ollama)", c.ollama_reachable ? "Reachable" : "Not reachable: start Ollama"], ["Database", c.database],
+      ["Model job running", c.model_job_running ? "Yes" : "No"]]),
+      note("Read-only. Change the model with the INVESTIGATOR_MODEL environment variable."));
+  } catch (err) { box.replaceChildren(el("p", { className: "error" }, err.message)); }
 }
 
 /* ---------- live run ---------- */
 function setRunning(on) {
   state.running = on;
-  for (const node of [$("run"), ...$("scenarios").children, $("variant"), $("paste")]) node.disabled = on;
-  $("run").textContent = on ? "Investigating…" : "Run Investigation";
+  for (const node of [$("run"), $("variant")]) node.disabled = on;
+  $("run").textContent = on ? "Investigating…" : "Investigate";
+  $("runbanner").hidden = !on;
+  if (on) $("runbanner").replaceChildren("An investigation is running. Other pages show the previous report. ",
+    link(`#/p/${state.code}/case`, "Watch progress"));
+  if (state.page === "dashboard") dashboardPage();
 }
 async function run() {
-  if (!$("complaint").value.trim()) return showError("Enter the escalation text first.");
+  if (!$("complaint").value.trim()) return showError("Paste or type what the client wrote first.");
   const code = state.code;
+  if (state.data?.workflow.approved_at &&
+      !confirm("This starts a new report. The check and owner of the current one will not carry over. Continue?")) return;
   showError(""); setRunning(true); state.load++;
-  resetStages(); $("result").hidden = true; $("provenance").textContent = "Live run on the local models; this can take a few minutes.";
+  resetStages(); clearCase(); $("provenance").textContent = "Investigating on this computer. This can take a few minutes.";
+  $("how-summary").textContent = "Running now.";
   let current = 0, since = Date.now();
   const tick = () => stage(current, "running", `${Math.round((Date.now() - since) / 1000)}s`, "running");
   tick();
@@ -397,9 +866,9 @@ async function run() {
       for (const line of lines) {
         const m = JSON.parse(line);
         if (m.stage === "error") throw new Error(m.error);
-        if (m.stage === "ingest") advance(`${m.total_events} events`, "noise filter applied", secs(m.duration_s));
+        if (m.stage === "ingest") advance(`${m.total_events} messages`, "noise filter applied", secs(m.duration_s));
         if (m.stage === "retrieval") {
-          stage(0, "done", `${m.total_events} → ${m.filtered_events} events`, `${noise(m.total_events, m.filtered_events)} noise reduced`);
+          stage(0, "done", `${m.total_events} → ${m.filtered_events} messages`, `${noise(m.total_events, m.filtered_events)} noise reduced`);
           advance(secs(m.embedding_s + m.sql_s), `Embedding ${secs(m.embedding_s)} · SQL ${secs(m.sql_s)}`, hitText(m.hits));
         }
         if (m.stage === "synthesis") advance(secs(m.llm_s), m.token_savings_pct === null ? null : `~${percent(m.token_savings_pct)} token savings (est.)`);
@@ -409,64 +878,43 @@ async function run() {
     }
     if (!finished) throw new Error("The connection ended before the report was saved.");
     clearInterval(timer); setRunning(false);
-    await loadReport(code);
+    state.loaded = loadReport(code);
+    await state.loaded;
+    renderPage();
   } catch (err) {
     clearInterval(timer); setRunning(false);
     if (current < 4) stage(current, "failed", "failed");
     $("provenance").textContent = "";
     showError(err.message);
-    if (state.data && state.data.project_code === code) { render(state.data); }
+    if (state.data && state.data.project_code === code) { render(state.data); $("complaint").oninput(); }
   }
-}
-
-/* ---------- live paste ---------- */
-function openPaste() {
-  const form = $("form");
-  form.reset();
-  form.project_code.value = state.code;
-  form.external_event_id.value = "live-" + Date.now();
-  form.occurred_at.value = ($("refdate").value || "2026-12-10") + "T10:00:00+07:00";
-  $("outcome").replaceChildren();
-  $("modal").showModal();
-}
-async function submitPaste(event) {
-  event.preventDefault();
-  const button = event.submitter;
-  button.disabled = true; button.textContent = "Ingesting…";
-  $("outcome").replaceChildren();
-  try {
-    const r = await api("/api/ingest", post(Object.fromEntries(new FormData($("form")))));
-    $("outcome").replaceChildren(el("div", { className: "card" }, el("h2", {}, "Stored"),
-      el("p", {}, el("span", { className: "pill" }, r.event_type),
-        r.is_noise ? el("span", { className: "pill" }, "noise: excluded from retrieval") : el("span", { className: "pill KEPT" }, "embedded"),
-        r.commitment_created ? el("span", { className: "pill DELAYED" }, "new commitment") : null),
-      el("p", {}, r.summary),
-      el("p", { className: "muted" }, `Tags: ${r.tags.join(", ") || "none"} · ${r.actor_known ? "actor recognised" : "actor unknown"} · ${r.model} · ${secs(r.total_s)}`),
-      el("button", { type: "button", onclick: () => openEvidence(r.event_id) }, "View event"),
-      el("p", { className: "muted" }, "Run an investigation to include it in a report.")));
-    $("form").external_event_id.value = "live-" + Date.now();
-  } catch (err) {
-    $("outcome").replaceChildren(el("p", { className: "error" }, err.message));
-  }
-  button.disabled = false; button.textContent = "Ingest and embed";
 }
 
 /* ---------- start ---------- */
 $("run").onclick = run;
-$("paste").onclick = openPaste;
-$("form").onsubmit = submitPaste;
-$("more").onclick = () => { state.tab = "overview"; renderTab(); $("tabs").scrollIntoView(); };
 $("variant").onchange = e => { $("complaint").value = e.target.value; $("complaint").focus(); };
-$("complaint").oninput = () => { if ($("complaint").value !== $("variant").value) $("variant").value = ""; };
-document.querySelector("#modal [data-close]").onclick = () => $("modal").close();
+$("complaint").oninput = () => {
+  if ($("complaint").value !== $("variant").value) $("variant").value = "";
+  if (state.data && !state.running && state.data.project_code === state.code) $("provenance").textContent =
+    $("complaint").value === state.data.complaint_text ? asOf(state.data)
+      : "The report below answers the earlier message. Press Investigate to update it.";
+};
 $("drawer").onclick = e => { if (e.target === $("drawer")) { const r = $("drawer").getBoundingClientRect(); if (e.clientX < r.left) $("drawer").close(); } };
+$("search").oninput = dashboardPage;
+$("statusf").onchange = dashboardPage;
+$("escf").onchange = dashboardPage;
 
 resetStages();
-api("/api/scenarios").then(list => {
-  state.scenarios = list;
-  $("scenarios").replaceChildren(...list.map(s => el("button", { onclick: () => selectScenario(s.project_code) }, s.project_code)));
-  $("form").project_code.replaceChildren(...list.map(s => el("option", {}, s.project_code)));
-  selectScenario(list[0].project_code);
+Promise.all([api("/api/scenarios"), api("/api/projects")]).then(([cases, projects]) => {
+  state.projects = projects.map(p => ({ ...p, ...cases.find(c => c.project_code === p.project_code) }));
+  for (const [select, values] of [[$("statusf"), projects.map(p => p.status)], [$("escf"), projects.map(p => p.escalation_status)]])
+    for (const v of [...new Set(values.filter(Boolean))].sort()) select.append(el("option", { value: v }, words(v)));
+  window.addEventListener("hashchange", route);
+  route();
+  for (const p of projects) api("/api/reports/" + p.project_code).then(data => {  // case stages for the dashboard
+    state.reports[p.project_code] ||= data;
+    if (state.page === "dashboard") dashboardPage();
+  }).catch(() => {});
 }).catch(err => showError(err.message));
 </script>
 </body>

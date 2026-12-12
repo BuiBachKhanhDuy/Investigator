@@ -36,7 +36,7 @@ def test_live_message_without_dataset_fields():
     assert event_key({**event, "fixture_id": "C1-001"}) == "C1-001"
 
 
-def test_pasted_message_without_sender_or_with_bad_fields():
+def test_message_without_sender_or_with_bad_fields():
     base = {"project_code": "P", "source_channel": "CHAT", "external_event_id": "1", "raw_content": "hi",
             "occurred_at": "2026-11-01T00:00:00Z"}
     events = prepare([base, {**base, "external_event_id": "2", "raw_content": "other person"}])
@@ -133,7 +133,8 @@ def test_second_ingest_changes_nothing():
     first = event(1, "DECISION")
     events = [first, event(2, "PROMISE", first), event(3, "STATUS_UPDATE"), event(4, "CHATTER", first)]
     saved = ingest.call_model  # Pass 2 adds the one link Pass 1 does not have: event 3 -> event 2
-    ingest.call_model = lambda *a: ProjectPass2Result(parent_links=[{"child_idx": 2, "parent_idx": 1}],
+    ingest.call_model = lambda *a: ProjectPass2Result(parent_links=[{"child_idx": 2, "parent_idx": 1},
+                                                                    {"child_idx": 1, "parent_idx": 0}],
                                                       commitment_resolutions=[])
     conn = connect()
     try:
@@ -149,12 +150,15 @@ def test_second_ingest_changes_nothing():
 
         def snapshot():
             return conn.execute(
-                "SELECT e.external_event_id, p.external_event_id, e.embedding IS NOT NULL FROM events e "
+                "SELECT e.external_event_id, p.external_event_id, e.embedding IS NOT NULL, "
+                "e.raw_payload ? 'link_agreed' FROM events e "
                 "LEFT JOIN events p ON p.id = e.parent_event_id WHERE e.project_id = %s ORDER BY 1",
                 (project_id,)).fetchall()
 
         ingest_once(events)
         assert [r[1] and r[1][-3:] for r in snapshot()] == [None, "-1>", "-2>", "-1>"], snapshot()
+        # only 2 -> 1 was chosen by both passes; 3 -> 2 is Pass 2 alone and 4 is noise
+        assert [r[3] for r in snapshot()] == [False, True, False, False], snapshot()
         conn.execute("UPDATE events SET embedding = %s::vector WHERE project_id = %s AND NOT is_noise",
                      (to_pg([0.1] * DIMS), project_id))
         before = snapshot()

@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import eval_investigation  # noqa: E402
+from eval_ingestion import relation  # noqa: E402
 from eval_investigation import cited_fixtures, citation_scores, flags, judge, proven, report_refs  # noqa: E402
 
 REPORT = {
@@ -62,6 +63,20 @@ def test_unproven_finding():
     assert proven({**v, "report_quote": "", "quote_found": True})["verdict"] == "UNPROVEN"
     assert proven({**v, "quote_found": True})["verdict"] == "YES"
     assert proven({**v, "verdict": "NO"})["verdict"] == "NO" and proven({**v, "id": "M1"})["verdict"] == "YES"
+
+
+def test_parent_relation():
+    def event(i, parent=None, thread=None, tags=()):
+        return {"fixture_id": i, "parent_fixture_id": parent, "thread_ref": thread, "tags": list(tags)}
+
+    root, mid = event("a", tags=["x"]), event("b", "a", "t1")
+    child = event("c", "b", "t2", ["y"])
+    by_id = {e["fixture_id"]: e for e in (root, mid, child)}
+    assert relation(child, mid, by_id) == "exact"
+    assert relation(child, root, by_id) == "earlier cause in the gold chain"
+    assert relation(child, event("d", thread="t2"), by_id) == "same thread"
+    assert relation(child, event("e", tags=["y"]), by_id) == "shared tag"
+    assert relation(child, event("f"), by_id) is None, "no thread and no tag must not match"
 
 
 if __name__ == "__main__":

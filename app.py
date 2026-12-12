@@ -1,4 +1,4 @@
-"""Live-demo web UI (Step 7): stored reports, live investigations with stage progress, evidence drawer, live paste.
+"""Live-demo web UI (Step 7): stored reports, live investigations with stage progress, evidence drawer.
 
 python app.py [--port 8000]   # then open http://127.0.0.1:8000
 Stdlib HTTP only, local only. Models: the same local Ollama models as investigator.py and embed.py.
@@ -7,27 +7,24 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import tempfile
 import threading
-import time
 import traceback
 import uuid
-from datetime import timezone
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-import ingest
-from db import DATA, ROOT, connect
-from embed import SELECT_FOR_EMBEDDING, embed, event_text, to_pg
-from investigator import MODEL, investigate
+import requests
+
+import embed as embedder
+from db import DATA, ENV, ROOT, connect
+from ingest import parse_ts
+from investigator import MODEL, ask as ask_project, investigate, reference_time
 
 INDEX = ROOT / "web" / "index.html"
 SCENARIOS = ("INV-001", "INV-002", "INV-003")
-MAX_BODY = 256 * 1024  # 20,000 characters of any script fit
+MAX_BODY = 256 * 1024  # far above the longest field, a 4,000-character complaint
 BUSY = threading.Lock()  # one GPU: one model job at a time
-ingest.MODEL = os.environ.get("EXTRACTOR_MODEL", MODEL)  # this branch is local-only; ingest.py defaults to Gemini
-ingest.CACHE_DIR = Path(tempfile.gettempdir()) / "investigator_live_cache"  # leave .extract_cache/ alone
 
 
 class HttpError(Exception):
@@ -39,30 +36,83 @@ class HttpError(Exception):
 def scenarios() -> list[dict]:
     escalations = json.loads((DATA / "queries" / "escalations.json").read_text(encoding="utf-8"))
     keys = ("project_code", "reference_date", "complaint_text", "client_vocabulary_variants")
-    return [{k: e[k] for k in keys} for e in escalations if e["project_code"] in SCENARIOS]
+    projects = json.loads((DATA / "seed" / "projects.json").read_text(encoding="utf-8"))
+    names = {p["project_code"]: {k: p[k] for k in ("client_name", "project_name")} for p in projects}
+    return [{**{k: e[k] for k in keys}, **names[e["project_code"]]}
+            for e in escalations if e["project_code"] in SCENARIOS]
 
 
 def stored_report(conn, project_code: str) -> dict:
     """The newest saved investigation of a project, plus what the tabs list: cited events and channel counts."""
     row = conn.execute(
         "SELECT e.id::text, e.created_at, e.complaint_text, e.applied_filters, e.total_events_in_project, "
-        "e.filtered_events_count, e.investigation_report, p.id FROM escalations e "
+        "e.filtered_events_count, e.investigation_report, p.id, e.status FROM escalations e "
         "JOIN projects p ON p.id = e.project_id WHERE p.project_code = %s AND e.investigation_report IS NOT NULL "
         "ORDER BY e.created_at DESC LIMIT 1", (project_code,)).fetchone()
     if not row:
         raise HttpError(404, f"no saved report for {project_code}")
     report = row[6]
     cited = list(set(report.get("alias_map", {}).values()))
-    events = {r[0]: {"occurred_at": r[1].isoformat(), "source_channel": r[2], "actor_name": r[3], "summary": r[4]}
+    events = {r[0]: {"occurred_at": r[1].isoformat(), "source_channel": r[2], "actor_name": r[3], "summary": r[4],
+                     "actor_role": r[5]}
               for r in conn.execute(
-                  "SELECT e.id::text, e.occurred_at, e.source_channel, a.full_name, e.summary FROM events e "
+                  "SELECT e.id::text, e.occurred_at, e.source_channel, a.full_name, e.summary, a.role FROM events e "
                   "LEFT JOIN actors a ON a.id = e.actor_id WHERE e.id = ANY(%s::uuid[])", (cited,))}
+    as_of = reference_time((row[3] or {}).get("reference_date"))[1]  # the same messages the report's counts cover
     channels = [{"channel": c, "total": total, "noise": noise} for c, total, noise in conn.execute(
         "SELECT source_channel, count(*), count(*) FILTER (WHERE is_noise) FROM events WHERE project_id = %s "
-        "GROUP BY 1 ORDER BY 1", (row[7],))]
-    return {"id": row[0], "created_at": row[1].isoformat(), "project_code": project_code, "complaint_text": row[2],
+        "AND occurred_at <= %s GROUP BY 1 ORDER BY 1", (row[7], as_of))]
+    workflow = report.pop("workflow", {})
+    return {"status": row[8], "workflow": workflow, "team": project_team(conn, row[7]),
+            "id": row[0], "created_at": row[1].isoformat(), "project_code": project_code, "complaint_text": row[2],
             "reference_date": (row[3] or {}).get("reference_date"), "total_events_in_project": row[4],
             "filtered_events_count": row[5], "report": report, "events": events, "channels": channels}
+
+
+def project_team(conn, project_id) -> list[dict]:
+    """Our own people seen on the project, busiest first: the candidates to take over an escalation."""
+    return [{"name": name, "role": role, "messages": count, "last_seen": last.isoformat()}
+            for name, role, count, last in conn.execute(
+                "SELECT a.full_name, a.role, count(*) FILTER (WHERE NOT e.is_noise), max(e.occurred_at) "
+                "FROM events e JOIN actors a ON a.id = e.actor_id WHERE e.project_id = %s AND a.role <> 'CLIENT' "
+                "GROUP BY 1, 2 ORDER BY 3 DESC, 1", (project_id,))]
+
+
+def update_workflow(conn, body: dict) -> dict:
+    """One human step on a saved escalation: approve -> assign -> resolve -> close, or reopen."""
+    action = text_field(body, "action", 20)
+    try:
+        key = uuid.UUID(text_field(body, "id", 40))
+    except ValueError:
+        raise HttpError(400, "id must be a UUID") from None
+    row = conn.execute("SELECT status, investigation_report->'workflow', project_id FROM escalations "
+                       "WHERE id = %s AND investigation_report IS NOT NULL FOR UPDATE", (key,)).fetchone()
+    if not row:
+        raise HttpError(404, "no such escalation")
+    status, flow = row[0], row[1] or {}
+    active = status in ("OPEN", "INVESTIGATING")
+    allowed = {"approve": active and not flow.get("approved_at"), "assign": active and bool(flow.get("approved_at")),
+               "resolve": active and bool(flow.get("owner")), "close": status == "RESOLVED",
+               "reopen": status in ("RESOLVED", "CLOSED")}
+    if not allowed.get(action):
+        raise HttpError(409, f"cannot {action} this case now; reload to see where it is")
+    now = datetime.now(timezone.utc).isoformat()
+    entry = {"action": action, "at": now}
+    if action == "approve":
+        flow["approved_at"] = now
+    elif action == "assign":
+        owner = text_field(body, "owner", 100)
+        if owner not in [person["name"] for person in project_team(conn, row[2])]:
+            raise HttpError(400, "owner must be someone on this project")
+        flow["owner"] = entry["owner"] = owner
+        flow["note"] = entry["note"] = text_field(body, "note", 2000, required=False)
+    status = {"resolve": "RESOLVED", "close": "CLOSED", "reopen": "INVESTIGATING"}.get(action, status)
+    flow["history"] = flow.get("history", []) + [entry]
+    conn.execute("UPDATE escalations SET status = %s, investigation_report = "
+                 "jsonb_set(investigation_report, '{workflow}', %s::jsonb), updated_at = now() WHERE id = %s",
+                 (status, json.dumps(flow), key))
+    conn.commit()
+    return {"status": status, "workflow": flow}
 
 
 def event_detail(conn, event_id: str) -> dict:
@@ -72,13 +122,199 @@ def event_detail(conn, event_id: str) -> dict:
         raise HttpError(400, "event_id must be a UUID") from None
     row = conn.execute(
         "SELECT e.occurred_at, e.source_channel, a.full_name, a.role, e.event_type, e.raw_content, "
-        "e.raw_payload->'source_raw', e.external_event_id FROM events e "
-        "LEFT JOIN actors a ON a.id = e.actor_id WHERE e.id = %s", (key,)).fetchone()
+        "e.raw_payload->'source_raw', e.external_event_id, p.id::text, p.summary, "
+        "e.raw_payload ? 'link_agreed' FROM events e LEFT JOIN actors a ON a.id = e.actor_id "
+        "LEFT JOIN events p ON p.id = e.parent_event_id WHERE e.id = %s", (key,)).fetchone()
     if not row:
         raise HttpError(404, "no such event")
     names = ("occurred_at", "source_channel", "actor_name", "actor_role", "event_type", "raw_content", "source_raw",
              "external_event_id")
-    return {"event_id": event_id, **dict(zip(names, (row[0].isoformat(), *row[1:])))}
+    cause = row[8] and {"event_id": row[8], "summary": row[9], "agreed": row[10]}  # an AI link, never a fact
+    return {"event_id": event_id, "cause": cause, **dict(zip(names, (row[0].isoformat(), *row[1:8])))}
+
+
+def brief_status(status: str, due, resolved: bool, now) -> str:
+    """The brief's statuses from the stored one. A passed deadline alone never means Completed."""
+    if status == "CANCELLED":
+        return "Cancelled"  # withdrawn: neither overdue nor open
+    if status == "KEPT":
+        return "Completed" if resolved else "Unverified"  # kept, but no event shows it
+    if status == "BROKEN" or (due is not None and due < now):
+        return "Overdue"
+    return "In Progress" if status == "DELAYED" else "Pending"
+
+
+def project_row(conn, code: str):
+    row = conn.execute("SELECT id, project_name, client_name, status FROM projects WHERE project_code = %s",
+                       (code,)).fetchone()
+    if not row:
+        raise HttpError(404, f"unknown project {code}")
+    return row
+
+
+def list_projects(conn, query: dict) -> list[dict]:
+    q, status, escalation = query.get("q", [""])[0].lower(), query.get("status", [""])[0], query.get("escalation", [""])[0]
+    rows = conn.execute(
+        "SELECT p.project_code, p.project_name, p.client_name, p.status, "
+        "(SELECT status FROM escalations WHERE project_id = p.id ORDER BY created_at DESC LIMIT 1), "
+        "(SELECT max(occurred_at) FROM events WHERE project_id = p.id), "
+        "(SELECT count(*) FROM commitments WHERE project_id = p.id AND status NOT IN ('KEPT', 'CANCELLED')), "
+        # null when the newest report predates issues: not the same as no issues
+        "(SELECT CASE WHEN r ? 'issues' THEN (SELECT count(*) FROM jsonb_array_elements(r->'issues') i "
+        "WHERE i->>'status' <> 'Resolved') END FROM (SELECT investigation_report r FROM escalations "
+        "WHERE project_id = p.id AND investigation_report IS NOT NULL ORDER BY created_at DESC LIMIT 1) x) "
+        "FROM projects p ORDER BY 6 DESC NULLS LAST, 1").fetchall()
+    return [{"project_code": r[0], "project_name": r[1], "client_name": r[2], "status": r[3], "escalation_status": r[4],
+             "last_activity": r[5] and r[5].isoformat(), "open_commitments": r[6], "unresolved_issues": r[7]}
+            for r in rows if (not status or r[3] == status) and (not escalation or r[4] == escalation)
+            and q in f"{r[0]} {r[1]} {r[2]}".lower()]
+
+
+def commitments(conn, code: str) -> list[dict]:
+    project_id = project_row(conn, code)[0]
+    now = datetime.now(timezone.utc)
+    return [{"id": r[0], "description": r[1], "promised_by": r[2], "created_at": r[3].isoformat(),
+             "due_date": r[4] and r[4].isoformat(), "stored_status": r[5], "status": brief_status(r[5], r[4], bool(r[6]), now),
+             "source_event_id": r[7], "resolution_event_id": r[6] and str(r[6])}
+            for r in conn.execute(
+                "SELECT c.id::text, c.description, a.full_name, e.occurred_at, c.due_date, c.status, c.resolution_event_id, "
+                "c.source_event_id::text FROM commitments c JOIN events e ON e.id = c.source_event_id "
+                "LEFT JOIN actors a ON a.id = c.promised_by WHERE c.project_id = %s ORDER BY e.occurred_at", (project_id,))]
+
+
+def overview(conn, code: str) -> dict:
+    project_id, name, client, status = project_row(conn, code)
+    events, signal = conn.execute("SELECT count(*), count(*) FILTER (WHERE NOT is_noise) FROM events "
+                                  "WHERE project_id = %s", (project_id,)).fetchone()
+    items = commitments(conn, code)
+    try:
+        report = stored_report(conn, code)
+    except HttpError:
+        report = None  # no investigation yet: say so rather than invent a summary
+    root = report and report["report"].get("root_cause")
+    # newest blockers as recorded; the data does not say whether one was cleared since
+    blockers = [{"id": r[0], "occurred_at": r[1].isoformat(), "summary": r[2], "actor_name": r[3]} for r in conn.execute(
+        "SELECT e.id::text, e.occurred_at, e.summary, a.full_name FROM events e LEFT JOIN actors a ON a.id = e.actor_id "
+        "WHERE e.project_id = %s AND e.event_type = 'BLOCKER' AND NOT e.is_noise ORDER BY e.occurred_at DESC LIMIT 5",
+        (project_id,))]
+    return {"project_code": code, "blockers": blockers, "project_name": name, "client_name": client, "status": status,
+            "metrics": {"total_events": events, "signal_events": signal, "total_commitments": len(items),
+                        "overdue_commitments": sum(c["status"] == "Overdue" for c in items),
+                        "unverified_commitments": sum(c["status"] == "Unverified" for c in items),
+                        "unresolved_issues": sum(i["status"] != "Resolved" for i in report["report"]["issues"])
+                        if report and "issues" in report["report"] else None},  # None: report predates issues
+            "investigation": report and {"id": report["id"], "created_at": report["created_at"],
+                                         "status": report["status"], "complaint_text": report["complaint_text"],
+                                         "summary": root and root["summary"],
+                                         "contributing_factors": root and root["contributing_factors"]}}
+
+
+def issues(conn, code: str) -> dict:
+    """Issues come from the latest report; without one there are none to show, which is not the same as none exist."""
+    project_row(conn, code)
+    try:
+        report = stored_report(conn, code)
+    except HttpError:
+        return {"investigated": False, "issues": []}
+    amap = report["report"].get("alias_map", {})
+    return {"investigated": True, "created_at": report["created_at"],
+            "issues": [{**i, "latest_event_id": amap.get(i.get("latest_ref"))} for i in report["report"].get("issues", [])]}
+
+
+def report_markdown(conn, code: str) -> str:
+    """The stored report as Markdown, answering the brief's seven questions. Refs [E3] are listed under Sources."""
+    data = stored_report(conn, code)
+    r, events = data["report"], data["events"]
+    name = project_row(conn, code)
+    none = "_None recorded._"
+    bullets = lambda items: "\n".join(f"- {x}" for x in items) or none
+    day = lambda iso: (iso or "")[:10] or "no date"
+    ledger = r.get("promises_ledger", [])
+    people = sorted({f"{e['actor_name']} ({e['actor_role'].lower().replace('_', ' ')})" if e.get("actor_role") else e["actor_name"]
+                     for e in events.values() if e["actor_name"]})
+    flow = data["workflow"]
+    checked = (f"Checked and approved by a person on {day(flow['approved_at'])}"
+               + (f"; owner {flow['owner']}" if flow.get("owner") else "") + ".") if flow.get("approved_at") \
+        else "Not yet checked by a person: treat the AI-written parts as unverified."
+    open_issues = [i for i in r.get("issues", []) if i["status"] != "Resolved"]
+    new = "_Not in this report; investigate again to add it._"
+    parts = [f"# Investigation report: {name[2]}, {name[1]} ({code})",
+             f"Complaint: {data['complaint_text']}", f"Report of {day(data['created_at'])}, as of {day(data['reference_date'])}. "
+             f"Status: {data['status']}. {checked}",
+             "Sections marked 'from records' are read from stored data; 'AI-written' sections are model text "
+             "that cites messages, and must be checked against them.", "",
+             "## 1. What happened (AI-written)", r["root_cause"]["summary"], "",
+             *[f"- {day(s['occurred_at'])}: {s['summary']} [{s['event_ref']}]" for s in r.get("causal_timeline", [])], "",
+             "## 2. Who was involved (from records)", ", ".join(people) or none, "",
+             "## 3. What was promised (from records)",
+             bullets(f"{p['description']} ({p['promised_by']}, promised {day(p['promised_at'])}, due {day(p['due_date'])}, "
+                     f"{p['status'].lower()}{', overdue' if p['overdue'] else ''}) [{p['evidence_ref'].strip('[]')}]"
+                     for p in ledger), "",
+             "## 4. What was delivered (from records: kept commitments only)", bullets(r["delivered"]) if "delivered" in r else new, "",
+             "## 5. What went wrong (AI-written)", bullets(r["root_cause"]["contributing_factors"] + r["root_cause"]["communication_gaps"]), "",
+             "## 6. What remains unresolved (AI-written)",
+             bullets([f"{i['description']} ({i['status']}{', owner ' + i['owner'] if i['owner'] else ''})"
+                      for i in open_issues]) if "issues" in r else new,
+             "", "## 7. Next actions (AI-written suggestions)", bullets(r["next_actions"]) if "next_actions" in r else new, "",
+             "## Not settled by the evidence", bullets(r["missing_information"]) if "missing_information" in r else new, "",
+             "## Sources"]
+    for alias, event_id in r.get("alias_map", {}).items():
+        e = events.get(event_id, {})
+        parts.append(f"- [{alias}] {day(e.get('occurred_at'))}, {e.get('source_channel', '?')}, "
+                     f"{e.get('actor_name') or 'unknown'}: {e.get('summary') or ''} (event {event_id})")
+    return "\n".join(parts) + "\n"
+
+
+def sources(conn, code: str) -> list[dict]:
+    """Per source channel: what was stored and what the noise filter dropped."""
+    project_id = project_row(conn, code)[0]
+    return [{"channel": r[0], "total": r[1], "noise": r[2], "kept": r[1] - r[2], "last_at": r[3].isoformat()}
+            for r in conn.execute(
+                "SELECT source_channel, count(*), count(*) FILTER (WHERE is_noise), max(occurred_at) "
+                "FROM events WHERE project_id = %s GROUP BY 1 ORDER BY 1", (project_id,))]
+
+
+def settings() -> dict:
+    """Read-only: what the app runs on. No secrets: the database password never leaves .env."""
+    try:
+        up = requests.get(embedder.OLLAMA_URL.replace("/api/embed", "/api/tags"), timeout=2).ok
+    except requests.RequestException:
+        up = False
+    return {"investigator_model": MODEL, "embedding_model": embedder.MODEL,
+            "embedding_dims": embedder.DIMS, "ollama_reachable": up, "database": f"{ENV['DB_NAME']} on {ENV['DB_HOST']}",
+            "model_job_running": BUSY.locked()}
+
+
+def timeline(conn, code: str, query: dict) -> dict:
+    project_id = project_row(conn, code)[0]
+    where, args = ["e.project_id = %s", "NOT e.is_noise"], [project_id]
+    for name, column in (("channel", "e.source_channel"), ("type", "e.event_type"), ("actor", "a.full_name")):
+        if query.get(name, [""])[0]:
+            where.append(f"{column} = %s")
+            args.append(query[name][0])
+    for name, op in (("from", ">="), ("to", "<")):
+        if query.get(name, [""])[0]:
+            try:
+                args.append(parse_ts(query[name][0]))
+            except ValueError:
+                raise HttpError(400, f"{name} must be an ISO-8601 date") from None
+            where.append(f"e.occurred_at {op} %s")
+    try:
+        page = max(int(query.get("page", ["1"])[0]), 1)
+    except ValueError:
+        raise HttpError(400, "page must be a number") from None
+    size = 50
+    sql = "FROM events e LEFT JOIN actors a ON a.id = e.actor_id WHERE " + " AND ".join(where)
+    total = conn.execute("SELECT count(*) " + sql, args).fetchone()[0]
+    rows = conn.execute("SELECT e.id::text, e.occurred_at, a.full_name, e.event_type, e.summary, e.source_channel, "
+                        "e.external_event_id " + sql + " ORDER BY e.occurred_at, e.id LIMIT %s OFFSET %s",
+                        (*args, size, (page - 1) * size)).fetchall()
+    people = [r[0] for r in conn.execute(
+        "SELECT DISTINCT a.full_name FROM events e JOIN actors a ON a.id = e.actor_id "
+        "WHERE e.project_id = %s AND NOT e.is_noise ORDER BY 1", (project_id,))]
+    return {"total": total, "page": page, "page_size": size, "actors": people,
+            "events": [{"id": r[0], "occurred_at": r[1].isoformat(), "actor_name": r[2], "event_type": r[3],
+                        "summary": r[4], "source_channel": r[5], "external_event_id": r[6]} for r in rows]}
 
 
 def text_field(body: dict, name: str, limit: int, required: bool = True) -> str:
@@ -89,71 +325,22 @@ def text_field(body: dict, name: str, limit: int, required: bool = True) -> str:
         raise HttpError(400, f"{name} is required")
     if len(value) > limit:
         raise HttpError(400, f"{name} is longer than {limit} characters")
-    return value if name in ("raw_content", "complaint_text") else value.strip()
+    return value if name == "complaint_text" else value.strip()
 
 
-def validate_paste(body: dict) -> dict:
-    """The live-message contract of ingest.py, checked before anything touches a model or the database."""
-    message = {"project_code": text_field(body, "project_code", 50),
-               "source_channel": text_field(body, "source_channel", 30),
-               "external_event_id": text_field(body, "external_event_id", 200),
-               "actor_handle": text_field(body, "actor_handle", 200, required=False),
-               "occurred_at": text_field(body, "occurred_at", 40),
-               "raw_content": text_field(body, "raw_content", 20000)}
-    if message["source_channel"] not in ingest.CHANNELS:
-        raise HttpError(400, f"source_channel must be one of {', '.join(ingest.CHANNELS)}")
-    try:
-        at = ingest.parse_ts(message["occurred_at"])
-    except ValueError:
-        raise HttpError(400, "occurred_at must be an ISO-8601 timestamp, e.g. 2026-12-10T09:30:00+07:00") from None
-    message["occurred_at"] = at.replace(tzinfo=at.tzinfo or timezone.utc).isoformat()
-    message["source_raw"] = {"ingestion_origin": "live_paste"}  # how to find pasted rows again
-    return message
-
-
-def ingest_live(conn, message: dict) -> dict:
-    """Classify, store and embed one pasted message, in one transaction.
-
-    Only Pass 1 runs: Pass 2 would rewrite parent links and commitment statuses across the whole project."""
-    start = time.perf_counter()
-    code = message["project_code"]
-    project = conn.execute("SELECT id, project_name, client_name FROM projects WHERE project_code = %s",
-                           (code,)).fetchone()
-    if not project:
-        raise HttpError(400, f"unknown project {code}")
-    if conn.execute("SELECT 1 FROM events WHERE project_id = %s AND source_channel = %s AND external_event_id = %s",
-                    (project[0], message["source_channel"], message["external_event_id"])).fetchone():
-        raise HttpError(409, "this external_event_id is already stored for that project and channel; "
-                             "a paste never overwrites an event")
-    actors = {(c, h): actor for c, h, actor in conn.execute(
-        "SELECT channel, external_handle, actor_id FROM actor_identities")}
-    events = ingest.prepare([message])
-    projects = {code: tuple(project)}
-    ingest.extract(events, projects)
-    extracted = time.perf_counter()
-    ingest.persist(conn, events, projects, actors, reset=False)
-    (event,) = events
-    out = event["out"]
-    noise = out.event_type == "CHATTER"
-    if not noise:
-        row = conn.execute(SELECT_FOR_EMBEDDING + "WHERE e.id = %s", (event["id"],)).fetchone()
-        vector = embed([event_text(*row[1:])], keep_alive=0)[0]
-        conn.execute("UPDATE events SET embedding = %s::vector WHERE id = %s", (to_pg(vector), event["id"]))
-    stored_tags, = conn.execute("SELECT tags FROM events WHERE id = %s", (event["id"],)).fetchone()
-    conn.commit()
-    return {"event_id": str(event["id"]), "event_type": out.event_type, "is_noise": noise, "tags": stored_tags,
-            "summary": out.summary, "embedded": not noise, "commitment_created": out.event_type == "PROMISE",
-            "actor_known": (event["source_channel"], event["actor_handle"]) in actors, "model": ingest.MODEL,
-            "extract_s": round(extracted - start, 2), "total_s": round(time.perf_counter() - start, 2)}
+PROJECT_VIEWS = {"overview": overview, "timeline": timeline, "commitments": commitments, "issues": issues,
+                 "sources": sources}
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send(self, status: int, body, content_type: str = "application/json") -> None:
+    def send(self, status: int, body, content_type: str = "application/json", download: str | None = None) -> None:
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        if download:
+            self.send_header("Content-Disposition", download)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
@@ -177,11 +364,26 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_safely(self.post)
 
     def get(self) -> None:
-        path = self.path.split("?")[0]
+        url = urlsplit(self.path)
+        path, query = url.path, parse_qs(url.query)
         if path == "/":
             return self.send(200, INDEX.read_bytes(), "text/html")
+        if path == "/api/settings":
+            return self.send(200, settings())
+        if path == "/api/projects":
+            with connect() as conn:
+                return self.send(200, list_projects(conn, query))
+        parts = path.strip("/").split("/")
+        if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] in PROJECT_VIEWS:
+            with connect() as conn:
+                load = PROJECT_VIEWS[parts[3]]
+                return self.send(200, load(conn, parts[2], query) if parts[3] == "timeline" else load(conn, parts[2]))
         if path == "/api/scenarios":
             return self.send(200, scenarios())
+        if path.startswith("/api/reports/") and path.endswith("/export"):
+            with connect() as conn:
+                text = report_markdown(conn, path[len("/api/reports/"):-len("/export")])
+            return self.send(200, text.encode(), "text/markdown", "attachment; filename=investigation-report.md")
         for prefix, load in (("/api/reports/", stored_report), ("/api/events/", event_detail)):
             if path.startswith(prefix):
                 with connect() as conn:
@@ -208,9 +410,15 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     def post(self) -> None:
-        if self.path == "/api/ingest":
-            message = validate_paste(self.body())
-            run = lambda: self.run_ingest(message)  # noqa: E731
+        if self.path == "/api/workflow":  # no model involved, so it does not wait for BUSY
+            body = self.body()
+            with connect() as conn:
+                result = update_workflow(conn, body)
+            return self.send(200, result)
+        if self.path == "/api/ask":
+            body = self.body()
+            args = (text_field(body, "project_code", 50), text_field(body, "question", 1000))
+            run = lambda: self.run_ask(*args)  # noqa: E731
         elif self.path == "/api/investigate":
             body = self.body()
             args = (text_field(body, "project_code", 50), text_field(body, "complaint_text", 4000),
@@ -225,11 +433,13 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             BUSY.release()
 
-    def run_ingest(self, message: dict) -> None:
+    def run_ask(self, project_code: str, question: str) -> None:
         try:
             with connect() as conn:
-                result = ingest_live(conn, message)
-        except (RuntimeError, ValueError, SystemExit) as err:  # SystemExit: ingest.py's "model skipped the item"
+                result = ask_project(conn, project_code, question)
+        except ValueError as err:
+            raise HttpError(400, str(err)) from err
+        except RuntimeError as err:
             raise HttpError(502, str(err)) from err
         self.send(200, result)
 
