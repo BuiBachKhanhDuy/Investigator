@@ -162,9 +162,10 @@ def thread_ref(e: dict) -> str | None:
     return src.get(key[e["source_channel"]])
 
 
-def call_model(system: str, user: str, schema, refs: set | None = None):
-    """Cached model call. refs: every one must be answered, else nothing is cached."""
-    cache = ROOT / ".extract_cache" / (hashlib.sha256(f"{MODEL}\0{system}\0{user}".encode()).hexdigest() + ".json")
+def call_model(system: str, user: str, schema, refs: set | None = None, model: str | None = None):
+    """Cached model call. refs: every one must be answered, else nothing is cached. model: default EXTRACTOR_MODEL."""
+    model = model or MODEL
+    cache = ROOT / ".extract_cache" / (hashlib.sha256(f"{model}\0{system}\0{user}".encode()).hexdigest() + ".json")
     answer = TypeAdapter(schema)
     def missing(result):
         return sorted(refs - {o.ref for o in result}) if refs else []
@@ -173,13 +174,13 @@ def call_model(system: str, user: str, schema, refs: set | None = None):
         result = answer.validate_json(cache.read_text(encoding="utf-8"))
         if not missing(result):  # an incomplete file is asked again and overwritten
             return result
-    if MODEL.startswith("gemini"):
+    if model.startswith("gemini"):
         from google import genai
         from google.genai import errors
         client = genai.Client(api_key=ENV["Gemini_API_KEY"])
         for attempt in range(1, 7):
             try:
-                text = client.models.generate_content(model=MODEL, contents=user, config={
+                text = client.models.generate_content(model=model, contents=user, config={
                     "system_instruction": system, "temperature": 0,
                     "response_mime_type": "application/json", "response_schema": schema}).text
                 break
@@ -190,7 +191,7 @@ def call_model(system: str, user: str, schema, refs: set | None = None):
                 time.sleep(20 * attempt)
     else:
         resp = requests.post("http://localhost:11434/api/chat", timeout=900, json={
-            "model": MODEL, "stream": False, "think": False, "format": answer.json_schema(), "options": {"temperature": 0},
+            "model": model, "stream": False, "think": False, "format": answer.json_schema(), "options": {"temperature": 0},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
         resp.raise_for_status()
         text = resp.json()["message"]["content"]

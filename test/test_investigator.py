@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import embed as embedder  # noqa: E402
 import investigator  # noqa: E402
 from investigator import (Report, build_ledger, format_context, guard_report, reference_time,  # noqa: E402
                           resolve_aliases, unverified_quotes)
@@ -152,6 +153,64 @@ def test_answer_question():
     assert out["unverified_quotes"] == []
 
 
+def test_mentioned_dates():
+    said = "Due 4 December, moved to Dec 11; kickoff 2026-10-27; review 5 January; not 31 November or Mark 5."
+    assert investigator.mentioned_dates(said, "2026-12-07") == [
+        ("4 December", False), ("Dec 11", True), ("2026-10-27", False), ("5 January", True)]
+
+
+def test_written_later():
+    complaint = ("Formal escalation. UAT was due on 4 December, a revised timeline was promised and never arrived, "
+                 "9 December was missed, and we were told 'all green' on 1 December.")
+    assert investigator.written_later(complaint, "2026-11-26") == ["9 December", "1 December"]
+    assert investigator.written_later(complaint, "2026-12-07") == ["9 December"]
+    assert investigator.written_later(complaint, "2026-12-10") == []
+    assert investigator.written_later("The 27 November demo didn’t happen.", "2026-11-20") == ["27 November"]
+    # a complaint written on the reference date may name a deadline ahead: it keeps its text
+    assert investigator.written_later("The build was missed, we need it by 14 December.", "2026-12-10") == []
+
+
+def test_complaint_written_later_is_withheld():
+    seen = []
+    draft = Report.model_validate({
+        "root_cause": {"summary": "The job failed [E1].", "contributing_factors": [], "communication_gaps": [],
+                       "citations": ["E1"]},
+        "causal_timeline": [], "evidence_citations": [], "issues": [], "next_actions": [], "missing_information": []})
+    conn, restore = patched([row()], [], llm=lambda system, user: (seen.append(user) or draft, {}))
+    try:
+        later = investigator.investigate(conn, "P", "4 January was missed.", "2030-01-03")["report"]
+        investigator.investigate(conn, "P", "4 January was missed.", "2030-01-05")
+    finally:
+        restore()
+    assert "missed" not in seen[0] and investigator.STANDING_QUESTION in seen[0]
+    assert "COMPLAINT\n4 January was missed." in seen[1], "on a later reference date the model sees the complaint"
+    summary = later["root_cause"]["summary"]
+    assert summary.startswith("The complaint describes 4 January, after the reference date 2030-01-03")
+    assert summary.endswith("The job failed [E1].")
+
+
+def test_query_embedding_can_stay_off_the_gpu():
+    sent, real = [], embedder.ollama_post
+    embedder.ollama_post = lambda url, payload, timeout: sent.append(payload) or {"embeddings": [[0.0] * embedder.DIMS]}
+    try:
+        embedder.embed(["question"], keep_alive="30m", cpu=True)
+        embedder.embed(["document"])
+    finally:
+        embedder.ollama_post = real
+    assert sent[0]["options"] == {"num_gpu": 0} and sent[0]["keep_alive"] == "30m"
+    assert "options" not in sent[1], "bulk embedding stays on the GPU"
+
+
+def test_writer_is_unloaded_after_each_answer():
+    sent, real = [], investigator.ollama_post
+    investigator.ollama_post = lambda url, payload, timeout: sent.append(payload) or {"done_reason": "stop"}
+    try:
+        investigator.chat("m", "system", "user", {})
+    finally:
+        investigator.ollama_post = real
+    assert sent[0]["keep_alive"] == 0, "a writer left loaded words the same prompt differently"
+
+
 def test_reference_time():
     assert reference_time("2030-02-01") == ("2030-02-01", "2030-02-01T23:59:59Z")
     assert reference_time("2030-02-01T08:30:00Z") == ("2030-02-01", "2030-02-01T08:30:00+00:00")
@@ -194,7 +253,7 @@ def test_project_without_evidence():
 
     names = ("RawCursor", "embed", "cached_vocabulary", "call_llm")
     real = [getattr(investigator, n) for n in names]
-    investigator.RawCursor, investigator.embed = Cursor, lambda texts, keep_alive=-1: [[0.0]]
+    investigator.RawCursor, investigator.embed = Cursor, lambda texts, **options: [[0.0]]
     investigator.cached_vocabulary, investigator.call_llm = lambda code, tags: {}, None
     try:
         result = investigator.investigate(Conn(), "EMPTY", "where is it?")
@@ -246,7 +305,7 @@ def patched(rows, saved, llm=None, chat=None):
     conn, cursor = fake_world(rows, saved)
     names = ("RawCursor", "embed", "cached_vocabulary", "extract_tags", "call_llm", "chat")
     real = [getattr(investigator, n) for n in names]
-    fakes = (cursor, lambda texts, keep_alive=-1: [[0.0]], lambda code, tags: {}, lambda *a: [], llm, chat)
+    fakes = (cursor, lambda texts, **options: [[0.0]], lambda code, tags: {}, lambda *a: [], llm, chat)
     for name, fake in zip(names, fakes):
         if fake is not None:
             setattr(investigator, name, fake)

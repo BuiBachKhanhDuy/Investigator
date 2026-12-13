@@ -8,4 +8,4 @@ scratch/
 scratchpad/
 *.tmp
 *.log
-eval_runs.json
+eval_runs*.json

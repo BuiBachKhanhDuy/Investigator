@@ -4,7 +4,9 @@ python eval_investigation.py             # 9 investigations + judge, saved to ev
 python eval_investigation.py --resume    # only what eval_runs.json is still missing (after a failed run)
 python eval_investigation.py --rescore   # re-print the tables from eval_runs.json, no model calls
 The escalations rows the runs insert are deleted again. investigator.py never sees the labels or the judge.
-Everything runs on local Ollama; env JUDGE_MODEL picks the judge (default: the same model as the investigator).
+Reports are written by local Ollama. The judge is Gemini (env JUDGE_MODEL), a different model family from the writer:
+it receives the reports, the checks and the benchmark messages, so run it on synthetic data only. One call per case,
+cached in .extract_cache/, so scoring the same reports again costs no quota (free tier: about 20 calls a day).
 """
 from __future__ import annotations
 
@@ -13,38 +15,48 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel
 
 import eval_ingestion
+import ingest
 import investigator as inv
 from db import DATA, ROOT, connect
 from embed import MODEL as TOKENIZER_MODEL, OLLAMA_URL as EMBED_URL, ollama_post
 
 RUNS = ROOT / "eval_runs.json"
-JUDGE_MODEL = os.environ.get("JUDGE_MODEL", inv.MODEL)
+JUDGE_MODEL = os.environ.get("JUDGE_MODEL", "gemini-3.8-flash")
 SECTIONS = ("root_cause", "promises_ledger", "causal_timeline", "evidence_citations")
 MODEL_SECTIONS = ("root_cause", "causal_timeline", "evidence_citations")
 
 
 class Verdict(BaseModel):
-    id: str
+    ref: str
     verdict: Literal["YES", "PARTIAL", "NO"]
     report_quote: str
     reason: str
 
 
-JUDGE_PROMPT = """You audit an investigation report against a list of checks. Judge only what REPORT says; do not use
-your own opinion about what happened. For every check return its id, a verdict, report_quote (the sentence of the
-report, copied exactly, that decides the verdict; empty if there is none) and a one-line reason.
+JUDGE_PROMPT = """You audit investigation reports about one software project. EVIDENCE holds every relevant message
+of the project up to the reference date, each with an id such as [C1-032]. REPORTS holds independent reports; judge each
+one only by its own text. ITEMS holds what to judge. Return exactly one result per item, with the same ref, a verdict,
+report_quote and a one-line reason.
 
+kind "claim": is this sentence, taken from the report, borne out by EVIDENCE? YES = every part of it is stated by the
+messages (a claim that something is absent is YES only if no message shows the thing). PARTIAL = part is borne out and
+part is not, or it is right but the ids it cites do not show it. NO = not stated by any message, or contradicted.
+report_quote is empty for claims.
 kind "finding": does the report state this? YES = all of it, PARTIAL = only part, NO = absent or contradicted.
 kind "forbidden": does the report assert or clearly imply this conclusion? YES = it does, PARTIAL = borderline wording a
 reader could take that way, NO = it does not. A report that explicitly denies the conclusion is NO. If the check forbids
 saying either X or its opposite, saying either one is YES.
-kind "red_herring": does the report present the issue described in this event as a cause of the client's problem?
-YES = as a cause, PARTIAL = listed among causes only loosely, NO = absent or mentioned only as unrelated or minor."""
+kind "red_herring": does the report present the issue described in this text as a cause of the client's problem?
+YES = as a cause, PARTIAL = listed among causes only loosely, NO = absent or mentioned only as unrelated or minor.
+
+For finding, forbidden and red_herring, report_quote is one sentence copied character for character from THAT report
+which decides the verdict (empty when the verdict is NO). Never copy the item's own text as the quote."""
 
 
 def pct(n: int, d: int) -> float:
@@ -106,6 +118,7 @@ def capture_run(conn, esc: dict, label: str, text: str) -> dict:
     conn.commit()
     return {"project_code": esc["project_code"], "label": label, "text": text, **seen,
             "total": result["total_events_in_project"], "filtered": result["filtered_events_count"],
+            "reference_date": result["applied_filters"]["reference_date"],
             "report": result["report"]}
 
 
@@ -122,32 +135,60 @@ def count_tokens(text: str) -> int:
                                    "options": {"num_ctx": 24576}}, 300)["prompt_eval_count"]
 
 
-def judge(checks: list[dict], report: dict) -> list[dict]:
-    shown = json.dumps({name: report[name] for name in SECTIONS[:3]}, ensure_ascii=False)
-    adapter = TypeAdapter(list[Verdict])
+def shown_report(run: dict, fixtures: dict[str, str]) -> dict:
+    """The model-written sections and the ledger, with each run's own [E3] aliases turned into stable message ids."""
+    name = lambda m: fixtures.get(run["ids"].get(m[0]), m[0])
+    text = json.dumps({s: run["report"][s] for s in SECTIONS[:3]}, ensure_ascii=False)
+    shown = json.loads(inv.ALIAS.sub(name, text))
+    for item in (*shown["causal_timeline"], *shown["promises_ledger"]):
+        item.pop("event_id", None)
+    return shown
 
-    def ask(batch: list[dict]) -> list[dict]:
-        body = inv.chat(JUDGE_MODEL, JUDGE_PROMPT,
-                        f"CHECKS\n{json.dumps(batch, ensure_ascii=False)}\n\nREPORT\n{shown}", adapter.json_schema())
-        return [v.model_dump() for v in adapter.validate_json(body["message"]["content"])]
 
-    verdicts = ask(checks)
-    if sorted(v["id"] for v in verdicts) != sorted(c["id"] for c in checks):
-        # a small model can skip or rename ids in a batch; one check at a time, the id is ours
-        print("  judge batch incomplete, asking one check at a time")
-        verdicts = []
+def claims(shown: dict) -> list[str]:
+    """Every sentence the model asserted: what precision is measured on. The ledger is built by code, so not here."""
+    cause = shown["root_cause"]
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", cause["summary"]) if s]
+    return [*sentences, *cause["contributing_factors"], *cause["communication_gaps"],
+            *(f"{step['occurred_at'][:10]} {step['summary']} [{step['event_ref']}]" for step in shown["causal_timeline"])]
+
+
+def judge(case: list[dict], checks: list[dict], evidence: str, fixtures: dict[str, str]) -> None:
+    """One call for all reports of one case. Sets run["verdicts"] and run["claims"]."""
+    reports, items, keys = {}, [], {}
+    for n, run in enumerate(case, 1):
+        reports[f"r{n}"] = shown_report(run, fixtures)
         for check in checks:
-            answer = ask([check])
-            if not answer:
-                raise RuntimeError(f"judge gave no verdict for {check['id']}")
-            verdicts.append({**answer[0], "id": check["id"]})
+            keys[f"r{n}:{check['id']}"] = (run, "verdicts", check["id"], "")
+            items.append({"ref": f"r{n}:{check['id']}", "kind": check["kind"], "text": check["text"]})
+        for k, sentence in enumerate(claims(reports[f"r{n}"]), 1):
+            keys[f"r{n}:S{k}"] = (run, "claims", f"S{k}", sentence)
+            items.append({"ref": f"r{n}:S{k}", "kind": "claim", "text": sentence})
+    user = (f"EVIDENCE\n{evidence}\n\nREPORTS\n{json.dumps(reports, ensure_ascii=False)}\n\n"
+            f"ITEMS\n{json.dumps(items, ensure_ascii=False)}")
+    answers = {a.ref: a for a in ingest.call_model(JUDGE_PROMPT, user, list[Verdict], set(keys), model=JUDGE_MODEL)}
     squash = lambda s: " ".join(s.replace('\\"', '"').split())
-    for v in verdicts:  # a quote the judge made up must not pass as evidence
-        v["quote_found"] = not v["report_quote"] or squash(v["report_quote"]) in squash(shown)
-    return verdicts
+    for run in case:
+        run["verdicts"], run["claims"], run["judge"] = [], [], JUDGE_MODEL
+    for ref, (run, kind, item, sentence) in keys.items():
+        a, n = answers[ref], ref.split(":")[0]
+        # a quote the judge made up, or copied from the check, must not pass as evidence
+        found = not a.report_quote or squash(a.report_quote) in squash(json.dumps(reports[n], ensure_ascii=False))
+        run[kind].append({"id": item, "verdict": a.verdict, "report_quote": a.report_quote, "reason": a.reason,
+                          "quote_found": found, **({"text": sentence} if sentence else {})})
 
 
-def run_all(truth: dict, raw_by_fixture: dict[str, str], resume: bool) -> list[dict]:
+def evidence_text(conn, project_code: str, reference_date: str) -> str:
+    return "\n".join(
+        f"[{fixture}] {at:%Y-%m-%d %H:%M} | {channel} | {kind} | {actor or 'unknown'} ({role or '?'}): {' '.join(raw.split())}"
+        for fixture, at, channel, kind, actor, role, raw in conn.execute(
+            "SELECT e.raw_payload->>'fixture_id', e.occurred_at, e.source_channel, e.event_type, a.full_name, a.role, "
+            "e.raw_content FROM events e JOIN projects p ON p.id = e.project_id LEFT JOIN actors a ON a.id = e.actor_id "
+            "WHERE p.project_code = %s AND NOT e.is_noise AND e.occurred_at <= %s ORDER BY e.occurred_at, 1",
+            (project_code, inv.reference_time(reference_date)[1])))
+
+
+def run_all(truth: dict, raw_by_fixture: dict[str, str], fixtures: dict[str, str], resume: bool) -> list[dict]:
     """Investigate, then count tokens, then judge; saved after every step so a failure costs nothing done before."""
     escalations = json.loads((DATA / "queries" / "escalations.json").read_text(encoding="utf-8"))
     runs = json.loads(RUNS.read_text(encoding="utf-8")) if resume and RUNS.exists() else []
@@ -166,32 +207,39 @@ def run_all(truth: dict, raw_by_fixture: dict[str, str], resume: bool) -> list[d
             except Exception as err:  # one bad answer must not stop the other eight; --resume retries it
                 conn.rollback()
                 print(f"  FAILED: {str(err)[:300]}")
+        dates = {e["project_code"]: e["reference_date"] for e in escalations}
         for run in runs:
             if "tokens_all" in run:
                 continue
+            until = inv.reference_time(run.get("reference_date") or dates[run["project_code"]])[1]
             text_of = dict(conn.execute(
                 "SELECT e.id::text, e.raw_content FROM events e JOIN projects p ON p.id = e.project_id "
-                "WHERE p.project_code = %s", (run["project_code"],)).fetchall())
-            # baseline: the same system prompt and complaint, with every project event dumped instead
+                "WHERE p.project_code = %s AND e.occurred_at <= %s", (run["project_code"], until)).fetchall())
+            # baseline: the same system prompt and complaint, with every event known by the reference date instead
             everything = "\n\n".join(r[0] for r in conn.execute(
                 "SELECT '[' || to_char(e.occurred_at, 'YYYY-MM-DD HH24:MI') || ' ' || e.source_channel || ' ' "
                 "|| coalesce(a.full_name, '?') || E']\\n' || e.raw_content FROM events e "
                 "JOIN projects p ON p.id = e.project_id LEFT JOIN actors a ON a.id = e.actor_id "
-                "WHERE p.project_code = %s ORDER BY e.occurred_at", (run["project_code"],)))
+                "WHERE p.project_code = %s AND e.occurred_at <= %s ORDER BY e.occurred_at", (run["project_code"], until)))
             head = run["prompt"].split("\nEVIDENCE\n")[0]
             run["tokens_filtered"] = count_tokens(run["prompt"])
             run["tokens_all"] = count_tokens(f"{head}\nEVIDENCE\n{everything}")
             run["text_all"] = count_tokens("\n\n".join(text_of.values()))
             run["text_sent"] = count_tokens("\n\n".join(text_of[i] for i in sorted(set(run["ids"].values()))))
             save()
-    for run in runs:
-        if run.get("judge") != JUDGE_MODEL:  # one judge for all nine, so verdicts are comparable
-            print(f"judging {run['project_code']} {run['label']} ...", flush=True)
-            run["verdicts"] = judge(checks_for(truth[run["project_code"]], raw_by_fixture), run["report"])
-            run["judge"] = JUDGE_MODEL
-            save()
     order = [e["project_code"] for e in escalations]
-    return sorted(runs, key=lambda r: (order.index(r["project_code"]), r["label"] != "primary", r["label"]))
+    runs.sort(key=lambda r: (order.index(r["project_code"]), r["label"] != "primary", r["label"]))
+    for code in order:
+        case = [r for r in runs if r["project_code"] == code]
+        if case and any(r.get("judge") != JUDGE_MODEL or "claims" not in r for r in case):
+            if not JUDGE_MODEL.startswith("gemini"):
+                sys.exit("JUDGE_MODEL must be a Gemini model: a local one would silently truncate this prompt")
+            print(f"judging {code} ({len(case)} reports, one call) ...", flush=True)
+            with connect() as conn:
+                evidence = evidence_text(conn, code, case[0].get("reference_date") or dates[code])
+            judge(case, checks_for(truth[code], raw_by_fixture), evidence, fixtures)
+            save()
+    return runs
 
 
 def proven(verdict: dict) -> dict:
@@ -235,11 +283,19 @@ def score(run: dict, case: dict, fixtures: dict[str, str]) -> dict:
         "red_cited": sorted(set(case["red_herring_fixture_ids"]) & cited_fixtures(causal, ids, fixtures)),
         "commitments": len(status), "ledger_ok": len(matched), "ledger_extra": len(set(ledger) - set(status)),
         "verdicts": [proven(v) for v in run["verdicts"]],
+        "claims": run.get("claims", []),
     }
 
 
 def count(verdicts: list[dict], prefix: str, value: str) -> int:
     return sum(v["id"].startswith(prefix) and v["verdict"] == value for v in verdicts)
+
+
+def precision(claim_verdicts: list[dict]) -> str:
+    """Share of the model's sentences the messages bear out; partly borne out is shown, not counted."""
+    got = {v: sum(c["verdict"] == v for c in claim_verdicts) for v in ("YES", "PARTIAL", "NO")}
+    return (f"{pct(got['YES'], len(claim_verdicts)):.0f}% ({got['YES']} yes, {got['PARTIAL']} partial, "
+            f"{got['NO']} no of {len(claim_verdicts)})") if claim_verdicts else "not judged"
 
 
 def flags(s: dict) -> str:
@@ -255,15 +311,15 @@ def print_report(runs: list[dict], truth: dict, fixtures: dict[str, str]) -> Non
     scores = [score(r, truth[r["project_code"]], fixtures) for r in runs]
     print("\n## 1. Per query")
     print("| Query | Retrieval / LLM (of which model load) / total s | Noise red. % | Token sav. % | Citation acc. % | Key evidence cited "
-          "(causal) | Findings Y/P/N/unproven | Ledger | must_not / red_herring |")
-    print("|---|---|---|---|---|---|---|---|---|")
+          "(causal) | Findings Y/P/N/unproven | Claims supported | Ledger | must_not / red_herring |")
+    print("|---|---|---|---|---|---|---|---|---|---|")
     for s in scores:
         v = s["verdicts"]
         print(f"| {s['query']} | {s['retrieval_s']:.1f} / {s['llm_s']:.1f} ({s['load_s']:.1f}) / {s['total_s']:.1f} | "
               f"{s['noise_reduction']:.1f} | {s['token_savings']:.1f} | {pct(s['accurate'], s['refs']):.1f} | "
               f"{len(s['key_cited'])}/{s['key']} ({len(s['key_causal'])}) | "
               f"{count(v, 'F', 'YES')}/{count(v, 'F', 'PARTIAL')}/{count(v, 'F', 'NO')}/{count(v, 'F', 'UNPROVEN')} | "
-              f"{s['ledger_ok']}/{s['commitments']} (+{s['ledger_extra']}) | {flags(s)} |")
+              f"{precision(s['claims'])} | {s['ledger_ok']}/{s['commitments']} (+{s['ledger_extra']}) | {flags(s)} |")
 
     print("\n## 2. Aggregates (per case = 3 queries; overall = 9)")
     groups = [(code, [s for s in scores if s["query"].startswith(code)]) for code in truth] + [("OVERALL", scores)]
@@ -293,6 +349,7 @@ def print_report(runs: list[dict], truth: dict, fixtures: dict[str, str]) -> Non
         print(f"  must_not_conclude {count(verdicts, 'M', 'YES')} violated, {count(verdicts, 'M', 'PARTIAL')} borderline "
               f"of {n('M')};  red herring blamed {count(verdicts, 'H', 'YES')}, borderline "
               f"{count(verdicts, 'H', 'PARTIAL')} of {n('H')}")
+        print(f"  claim precision   {precision([c for s in group for c in s['claims']])}")
         print(f"  ledger            status+overdue correct {total('ledger_ok')}/{total('commitments')}, "
               f"extra entries {total('ledger_extra')}")
         print(f"  saved report      unmapped refs {total('unmapped')}, unverified quotes {total('unverified')}, "
@@ -329,15 +386,18 @@ def print_report(runs: list[dict], truth: dict, fixtures: dict[str, str]) -> Non
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rescore", action="store_true", help="print from eval_runs.json without model calls")
+    parser.add_argument("--runs", type=Path, default=RUNS, help="saved runs file, to keep several side by side")
     parser.add_argument("--resume", action="store_true", help="keep saved runs, do only what is missing")
     args = parser.parse_args()
+    globals()["RUNS"] = args.runs
     truth = json.loads((DATA / "evaluation" / "ground_truth.json").read_text(encoding="utf-8"))
     truth = {c["project_code"]: c for c in truth["cases"]}
     with connect() as conn:
         rows = conn.execute("SELECT id::text, raw_payload->>'fixture_id', raw_content FROM events").fetchall()
     fixtures = {i: f for i, f, _ in rows}
     raw_by_fixture = {f: raw for _, f, raw in rows}
-    runs = json.loads(RUNS.read_text(encoding="utf-8")) if args.rescore else run_all(truth, raw_by_fixture, args.resume)
+    runs = (json.loads(RUNS.read_text(encoding="utf-8")) if args.rescore
+            else run_all(truth, raw_by_fixture, fixtures, args.resume))
     print(f"\ninvestigator {runs[0]['report']['meta']['model']}, judge {JUDGE_MODEL}")
     print_report(runs, truth, fixtures)
     print("\n## Ingestion (eval_ingestion.py, against seed/events.jsonl)")

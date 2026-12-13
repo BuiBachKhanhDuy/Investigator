@@ -30,6 +30,7 @@ NUM_CTX = 12288  # prompt + answer
 MAX_OUTPUT = 5000
 MAX_TIMELINE = 12
 MAX_ISSUES = 8
+KEEP_LOADED = "30m"  # the CPU query embedder stays in RAM between requests
 VOCAB_CACHE = ROOT / ".vocab_cache"
 
 
@@ -41,7 +42,7 @@ class RootCause(BaseModel):
 
 
 class TimelineStep(BaseModel):
-    occurred_at: str
+    occurred_at: str  # the guard overwrites it, but dropping it made the 4B model cite less
     event_ref: str
     role_in_chain: str
     summary: str
@@ -341,6 +342,46 @@ def guard_report(report: dict, rows: list[dict]) -> tuple[dict, dict]:
             **notes}, log
 
 
+MONTH = (r"(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|"
+         r"Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b")
+DATE_TEXT = re.compile(rf"\b(\d{{4}})-(\d\d)-(\d\d)\b|\b(\d{{1,2}})(?:st|nd|rd|th)?\s+{MONTH}|\b{MONTH}\s+(\d{{1,2}})\b")
+MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+# words saying something already happened
+HAPPENED = re.compile(r"\b(missed|not met|not delivered|not ready|did not happen|didn[’']t happen|never arrived|failed|"
+                      r"breached|overdue|was told|were told)\b", re.I)
+# stands in for a complaint written later: a plain question, so the model answers it instead of discussing it
+STANDING_QUESTION = ("What had we promised the client, what was at risk of slipping, and what had the client been told "
+                     "about it?")
+
+
+def mentioned_dates(text: str, reference_date: str) -> list[tuple[str, bool]]:
+    """(wording, is it after the reference date) for every date the text names. A missing year is the nearest one."""
+    ref, found = date.fromisoformat(reference_date), []
+    for m in DATE_TEXT.finditer(text):
+        try:
+            if m[1]:
+                day = date(int(m[1]), int(m[2]), int(m[3]))
+            else:
+                number, month = (m[4], m[5]) if m[4] else (m[7], m[6])
+                day = date(ref.year, MONTHS.index(month[:3].lower()) + 1, int(number))
+                if abs((day - ref).days) > 183:
+                    day = day.replace(year=ref.year + (1 if day < ref else -1))
+        except ValueError:  # "31 November"
+            continue
+        found.append((m[0], day > ref))
+    return found
+
+
+def written_later(complaint: str, reference_date: str) -> list[str]:
+    """Dates after the reference date that the complaint already speaks of in the past tense. Any one proves it was
+    written later, and a small model repeats such a complaint as fact whatever the prompt says.
+
+    shortcut: needs a named date and English wording; "your dashboard never arrived" alone is not caught."""
+    return list(dict.fromkeys(
+        said for clause in re.split(r"[.!?;,]\s+", complaint) if HAPPENED.search(clause)
+        for said, ahead in mentioned_dates(clause, reference_date) if ahead))
+
+
 def reference_time(value: str | None) -> tuple[str, str]:
     """YYYY-MM-DD, an ISO timestamp or None (today, UTC) -> (day for the report, timestamp for the SQL)."""
     if not value:
@@ -368,6 +409,7 @@ def chat(model: str, system: str, user: str, schema: dict) -> dict:
         "model": model, "stream": False, "think": False, "format": schema,
         "truncate": False, "shift": False,  # a prompt that does not fit must fail, not lose its oldest evidence
         "options": {"temperature": 0, "num_ctx": NUM_CTX, "num_predict": MAX_OUTPUT},
+        "keep_alive": 0,  # fresh writer per answer: a loaded one words the same prompt differently depending on the last one
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}, 900)
     if body.get("done_reason") == "length":
         raise RuntimeError(f"answer cut off after {body.get('eval_count')} tokens (num_ctx {NUM_CTX})")
@@ -376,8 +418,10 @@ def chat(model: str, system: str, user: str, schema: dict) -> dict:
 
 def call_llm(system: str, user: str) -> tuple[Report, dict]:
     body = chat(MODEL, system, user, Report.model_json_schema())
-    stats = {"load_s": round(body.get("load_duration", 0) / 1e9, 2),
-             "prompt_tokens": body.get("prompt_eval_count"), "output_tokens": body.get("eval_count")}
+    seconds = lambda key: round(body.get(key, 0) / 1e9, 2)
+    stats = {"load_s": seconds("load_duration"), "prompt_s": seconds("prompt_eval_duration"),
+             "write_s": seconds("eval_duration"), "prompt_tokens": body.get("prompt_eval_count"),
+             "output_tokens": body.get("eval_count")}
     return Report.model_validate_json(body["message"]["content"]), stats
 
 
@@ -398,7 +442,7 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     counted = time.perf_counter()
     progress("ingest", total_events=total, duration_s=round(counted - start, 2))
     vocab_vecs = cached_vocabulary(project_code, vocabulary)
-    vector = embed([query(complaint_text)], keep_alive=0)[0]  # leaves the GPU to the chat model
+    vector = embed([query(complaint_text)], keep_alive=KEEP_LOADED, cpu=True)[0]
     tags = extract_tags(complaint_text, vector, vocab_vecs)
     embedded = time.perf_counter()
 
@@ -416,12 +460,14 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     # filtered_events_count = distinct events sent to the LLM; one event can appear as several [Ek] rows
     filtered = len({r["event_id"] for r in rows})
     progress("retrieval", embedding_s=round(embedded - counted, 2), sql_s=round(retrieved - embedded, 2),
-             hits=hits, total_events=total, filtered_events=filtered)
+             hits=hits, total_events=total, filtered_events=filtered,
+             ledger=build_ledger(rows, reference_date))  # records, not model text: safe to show before the report
 
     context, ids, raws = format_context(rows, reference_date)
+    ahead = written_later(complaint_text, reference_date)
     savings = None
     if rows:
-        head = f"REFERENCE DATE: {reference_date}\n\nCOMPLAINT\n{complaint_text}\n\nEVIDENCE\n"
+        head = f"REFERENCE DATE: {reference_date}\n\nCOMPLAINT\n{STANDING_QUESTION if ahead else complaint_text}\n\nEVIDENCE\n"
         user = head + context
         # shortcut: a character-count estimate (header ~50 chars per event) against dumping every project event;
         # eval_investigation.py has the exact token count, which costs another model load
@@ -447,6 +493,10 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     report["delivered"] = [f"{p['description']} (promised by {p['promised_by']}, due {p['due_date'] or 'no date'}) "
                            f"[{p['evidence_ref']}]" for p in report["promises_ledger"] if p["status"] == "KEPT"]
     report["unverified_quotes"] = unverified_quotes(report, raws)
+    if ahead:  # written by code, so it is added after the reference checks and cannot be argued away by the model
+        notice = (f"The complaint describes {', '.join(ahead)}, after the reference date {reference_date}, so it was "
+                  "written later and was not given to the model: this is what the records showed by then.")
+        report["root_cause"]["summary"] = f"{notice} {report['root_cause']['summary']}".strip()
     stray = set(report["alias_map"].values()) - {str(r["event_id"]) for r in rows}
     if unmapped or report["unverified_quotes"] or stray:  # the guard has a hole: save nothing
         raise RuntimeError(f"citation guard failed: unmapped {unmapped}, quotes {report['unverified_quotes']}, "
@@ -513,7 +563,7 @@ def ask(conn, project_code: str, question: str) -> dict:
         raise ValueError(f"unknown project {project_code}")
     reference_date, reference_at = reference_time(None)
     vocabulary = tag_vocabulary(conn, found[0], reference_at)
-    vector = embed([query(question)], keep_alive=0)[0]
+    vector = embed([query(question)], keep_alive=KEEP_LOADED, cpu=True)[0]
     tags = extract_tags(question, vector, cached_vocabulary(project_code, vocabulary))
     cursor = RawCursor(conn)
     cursor.execute((ROOT / "investigate_cte.sql").read_text(encoding="utf-8"), [found[0], to_pg(vector), tags, reference_at])

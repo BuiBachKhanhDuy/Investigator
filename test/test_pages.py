@@ -5,11 +5,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import app  # noqa: E402
 from test_app import server  # noqa: E402
 
 BROWSERS = ("C:/Program Files/Google/Chrome/Application/chrome.exe",
@@ -49,6 +53,56 @@ def visible_pages(dom: str) -> dict[str, str]:
     return out
 
 
+def dump(exe: str, profile: str, url: str, *flags: str) -> str:
+    return subprocess.run([exe, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={profile}",
+                           *(flags or ["--virtual-time-budget=10000"]), "--dump-dom", url],
+                          capture_output=True, text=True, encoding="utf-8", timeout=90).stdout
+
+
+class Slow(BaseHTTPRequestHandler):
+    """An image that takes 6 s. The page's load event, and so the DOM dump, waits for it in real time."""
+    def do_GET(self):
+        time.sleep(6)
+        self.send_error(404)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_promises_show_before_the_report():
+    """Press Investigate with a model that fails after retrieval: the records must already be on screen."""
+    exe = browser()
+    if not exe:
+        print("skipped: no Chrome or Edge found")
+        return
+
+    def fake(conn, project_code, complaint, reference_date, progress):
+        progress("ingest", total_events=3, duration_s=0)
+        progress("retrieval", embedding_s=0, sql_s=0, hits={}, total_events=3, filtered_events=2, ledger=[
+            {"description": "Ship the early ledger", "promised_by": "A (DEV)", "due_date": "2030-01-05",
+             "status": "BROKEN", "overdue": True}])
+        raise RuntimeError("model stopped")
+
+    real = app.investigate, app.INDEX
+    slow = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=slow.serve_forever, daemon=True).start()
+    with server() as call, tempfile.TemporaryDirectory() as profile:
+        page = Path(profile) / "index.html"
+        # virtual time does not deliver a streamed response, so this one runs on the real clock
+        page.write_text(real[1].read_text(encoding="utf-8").replace("</body>", (
+            f'<img src="http://127.0.0.1:{slow.server_port}/"><script>window.confirm = () => true; '
+            'setTimeout(() => $("run").click(), 1500)</script></body>')), encoding="utf-8")
+        app.investigate, app.INDEX = fake, page
+        try:
+            url = f"http://127.0.0.1:{call.port}/#/p/INV-001/case"
+            shown = visible_pages(dump(exe, profile, url, "--timeout=30000"))["case"]
+        finally:
+            app.investigate, app.INDEX = real
+            slow.shutdown()
+    for text in ("Promises on record", "Ship the early ledger", "not written by the AI"):
+        assert text in shown, (text, shown[:600])
+
+
 def test_every_page_renders():
     exe = browser()
     if not exe:
@@ -57,9 +111,7 @@ def test_every_page_renders():
     with server() as call, tempfile.TemporaryDirectory() as profile:
         port = call.port
         for route, (page, texts) in ROUTES.items():
-            dom = subprocess.run([exe, "--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={profile}",
-                                  "--virtual-time-budget=10000", "--dump-dom", f"http://127.0.0.1:{port}/#/{route}"],
-                                 capture_output=True, text=True, encoding="utf-8", timeout=90).stdout
+            dom = dump(exe, profile, f"http://127.0.0.1:{port}/#/{route}")
             shown = visible_pages(dom)
             assert list(shown) == [page], (route, list(shown))
             for text in texts:
@@ -68,5 +120,6 @@ def test_every_page_renders():
 
 
 if __name__ == "__main__":
-    test_every_page_renders()
-    print("ok test_every_page_renders")
+    for check in (test_every_page_renders, test_promises_show_before_the_report):
+        check()
+        print(f"ok {check.__name__}")

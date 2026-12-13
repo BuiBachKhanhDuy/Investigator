@@ -109,7 +109,7 @@ def test_stats_respect_reference_date():
         return investigator.Report(root_cause=empty, causal_timeline=[], evidence_citations=[], issues=[],
                                    next_actions=[], missing_information=[]), {}
 
-    fakes = {"embed": lambda texts, keep_alive=-1: [[0.1] * DIMS], "call_llm": llm,
+    fakes = {"embed": lambda texts, **options: [[0.1] * DIMS], "call_llm": llm,
              "cached_vocabulary": lambda code, tags: seen.update(vocabulary=tags) or {},
              "answer_question": lambda rows, question, day: {}}
     real = {name: getattr(investigator, name) for name in fakes}

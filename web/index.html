@@ -175,6 +175,7 @@
           </div>
           <p class="muted" id="provenance" role="status"></p>
         </section>
+        <section class="panel" id="early" aria-live="polite" hidden></section>
       </div>
       <aside>
         <section class="panel" id="team" hidden></section>
@@ -478,7 +479,7 @@ function render(data) {
 
 // hide everything that belongs to the previous case or the previous report
 function clearCase() {
-  for (const id of ["action", "team"]) $(id).hidden = true;
+  for (const id of ["action", "team", "early"]) $(id).hidden = true;
   renderFlow(null);
 }
 
@@ -839,6 +840,15 @@ function setRunning(on) {
     link(`#/p/${state.code}/case`, "Watch progress"));
   if (state.page === "dashboard") dashboardPage();
 }
+// promises are read by code from stored records, so they can be shown while the model is still writing
+function showEarly(ledger) {
+  $("early").replaceChildren(el("h2", {}, "Promises on record"),
+    ledger.length ? table(["Promise", "Promised by", "Due", "Status"], ledger.map(p =>
+      [p.description, p.promised_by, el("span", { className: "date" }, day(p.due_date)), pills(p)])) : note("None recorded."),
+    note("From records, not written by the AI. The report follows."));
+  $("early").hidden = false;
+}
+
 async function run() {
   if (!$("complaint").value.trim()) return showError("Paste or type what the client wrote first.");
   const code = state.code;
@@ -870,6 +880,7 @@ async function run() {
         if (m.stage === "retrieval") {
           stage(0, "done", `${m.total_events} → ${m.filtered_events} messages`, `${noise(m.total_events, m.filtered_events)} noise reduced`);
           advance(secs(m.embedding_s + m.sql_s), `Embedding ${secs(m.embedding_s)} · SQL ${secs(m.sql_s)}`, hitText(m.hits));
+          showEarly(m.ledger);
         }
         if (m.stage === "synthesis") advance(secs(m.llm_s), m.token_savings_pct === null ? null : `~${percent(m.token_savings_pct)} token savings (est.)`);
         if (m.stage === "guard") advance("checked", "references and quotes verified");
