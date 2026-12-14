@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 import embed as embedder
 from db import DATA, ENV, ROOT, connect
 from ingest import parse_ts
-from investigator import ask as ask_project, investigate, reference_time
+from investigator import ask as ask_project, investigate, is_overdue, open_promises, reference_time
 from llm import CHAIN, KEYS, provider
 
 INDEX = ROOT / "web" / "index.html"
@@ -65,6 +65,7 @@ def stored_report(conn, project_code: str) -> dict:
         "SELECT source_channel, count(*), count(*) FILTER (WHERE is_noise) FROM events WHERE project_id = %s "
         "AND occurred_at <= %s GROUP BY 1 ORDER BY 1", (row[7], as_of))]
     workflow = report.pop("workflow", {})
+    report["open_promises"] = open_promises(report.get("promises_ledger", []))
     if workflow.get("edit"):  # the stored AI text stays as written; every reader gets the person's correction
         report["root_cause"].update(summary=workflow["edit"]["summary"], edited_by=workflow["edit"]["by"])
     return {"status": row[8], "workflow": workflow, "gate": promise_gate(conn, row[7], report, row[1]), "team": project_team(conn, row[7]),
@@ -251,14 +252,16 @@ def event_detail(conn, event_id: str) -> dict:
     return {"event_id": event_id, "cause": cause, **dict(zip(names, (row[0].isoformat(), *row[1:8])))}
 
 
-def brief_status(status: str, due, resolved: bool, now) -> str:
+def brief_status(status: str, due: date | None, resolved: bool, as_of: date) -> str:
     """The brief's statuses from the stored one. A passed deadline alone never means Completed."""
     if status == "CANCELLED":
         return "Cancelled"  # withdrawn: neither overdue nor open
     if status == "KEPT":
         return "Completed" if resolved else "Unverified"  # kept, but no event shows it
-    if status == "BROKEN" or (due is not None and due < now):
+    if is_overdue(status, due and due.isoformat(), as_of.isoformat()):
         return "Overdue"
+    if status == "BROKEN":
+        return "Broken"  # missed, but no passed date to call it overdue
     return "In Progress" if status == "DELAYED" else "Pending"
 
 
@@ -289,13 +292,21 @@ def list_projects(conn, query: dict) -> list[dict]:
             and q in f"{r[0]} {r[1]} {r[2]}".lower()]
 
 
+def data_until(conn, project_id) -> date:
+    """The day of the newest message: what "overdue" is judged against. The demo data is fixed, so the machine clock
+    would turn more promises overdue every day. shortcut: use today once messages arrive continuously."""
+    newest, = conn.execute("SELECT max(occurred_at) FROM events WHERE project_id = %s", (project_id,)).fetchone()
+    return newest.date() if newest else date.today()
+
+
 def commitments(conn, code: str) -> list[dict]:
     project_id = project_row(conn, code)[0]
-    now = datetime.now(timezone.utc)
+    as_of = data_until(conn, project_id)
     return [{"id": r[0], "description": r[1], "promised_by": r[2], "created_at": r[3].isoformat(),
              "due_date": r[4] and r[4].isoformat(), "stored_status": r[5], "checked_by": r[8],
              # a person confirming KEPT is proof enough
-             "status": brief_status(r[5], r[4], bool(r[6] or r[8]), now),
+             "status": brief_status(r[5], r[4] and r[4].date(), bool(r[6] or r[8]), as_of),
+             "as_of": as_of.isoformat(),
              "promised_to": r[9], "side": "client" if r[10] == "CLIENT" else "team",
              "source_event_id": r[7], "resolution_event_id": r[6] and str(r[6])}
             for r in conn.execute(
@@ -322,6 +333,7 @@ def overview(conn, code: str) -> dict:
         "WHERE e.project_id = %s AND e.event_type = 'BLOCKER' AND NOT e.is_noise ORDER BY e.occurred_at DESC LIMIT 5",
         (project_id,))]
     return {"project_code": code, "blockers": blockers, "project_name": name, "client_name": client, "status": status,
+            "as_of": data_until(conn, project_id).isoformat(),
             "metrics": {"total_events": events, "signal_events": signal, "total_commitments": len(items),
                         "overdue_commitments": sum(c["status"] == "Overdue" and c["side"] == "team" for c in items),
                         "unverified_commitments": sum(c["status"] == "Unverified" and c["side"] == "team"
@@ -372,6 +384,9 @@ def report_markdown(conn, code: str) -> str:
              "that cites messages, and must be checked against them.", "",
              "## 1. What happened (AI-written)", r["root_cause"]["summary"], "",
              *[f"- {day(s['occurred_at'])}: {s['summary']} [{s['event_ref']}]" for s in r.get("causal_timeline", [])], "",
+             "### Open promises on record (from records)",
+             bullets(f"{p['description']} ({p['promised_by']}, due {day(p['due_date'])}) [{p['evidence_ref'].strip('[]')}]"
+                     for p in r["open_promises"]), "",
              "## 2. Who was involved (from records)", ", ".join(people) or none, "",
              "## 3. What was promised (from records)",
              bullets(f"{p['description']} ({p['promised_by']}, promised {day(p['promised_at'])}, due {day(p['due_date'])}, "

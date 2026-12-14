@@ -346,7 +346,9 @@ function verification(report) {
   const mapped = Object.keys(report.alias_map || {}).length, unmapped = (report.unmapped_refs || []).length;
   const quotes = (report.evidence_citations || []).length, bad = (report.unverified_quotes || []).length;
   const all = mapped + unmapped + quotes;
-  return { pct: all ? 100 * (mapped + quotes - bad) / all : null, mapped, quotes: quotes - bad };
+  const guard = report.meta?.guard;
+  return { pct: all ? 100 * (mapped + quotes - bad) / all : null, mapped, quotes: quotes - bad,
+    replaced: guard ? guard.quote_fallbacks.length : 0, written: guard ? guard.model_quotes : 0 };
 }
 function savedStages(data) {
   const { report } = data, meta = report.meta || {}, latency = meta.latency || {}, v = verification(report);
@@ -360,10 +362,11 @@ function savedStages(data) {
     ? "Token savings not recorded" : `~${percent(meta.token_savings_pct)} token savings (est.)`, meta.model,
     meta.llm && tokens(meta.llm.prompt_tokens, meta.llm.output_tokens), ...fellBack(meta.llm?.failed));
   stepLedger(meta.steps);
-  const repaired = meta.guard ? meta.guard.quote_fallbacks.length : 0;
-  stage(3, v.pct === 100 ? "done" : "failed", v.pct === null ? "No citations" : `${percent(v.pct)} verified`,
+  stage(3, v.pct === 100 ? "done" : "failed", v.pct === null ? "No citations"
+    : v.pct === 100 ? "Sources exist" : `${percent(v.pct)} of sources exist`,
     `${v.mapped} references · ${v.quotes} verbatim quotes`,
-    repaired > 0 && `${repaired} model quotes replaced with source text`);
+    v.replaced > 0 && `${v.replaced} of ${v.written} model quotes replaced with source text`,
+    "Meaning not checked: read the sources");
   timing(latency);
   const saving = meta.token_savings_pct;
   $("how-summary").textContent = `${filtered} of ${total} messages read, ${noise(total, filtered)} noise removed, ` +
@@ -388,7 +391,7 @@ const note = text => el("p", { className: "muted" }, text);
 const link = (href, text) => el("a", { href }, text);
 const noReport = () => el("p", { className: "muted" }, "No investigation yet for this project. ",
   link(`#/p/${state.code}/case`, "Start one on the Investigate page"), ".");
-const PILL = { Overdue: "OVERDUE", Completed: "KEPT", "In Progress": "DELAYED" };
+const PILL = { Overdue: "OVERDUE", Broken: "OVERDUE", Completed: "KEPT", "In Progress": "DELAYED" };
 const statusPill = s => el("span", { className: "pill " + (PILL[s] || "") }, s);
 const missedPromises = report => report.promises_ledger
   .filter(p => p.side !== "client" && (p.overdue || p.status === "BROKEN" || p.status === "DELAYED"))
@@ -399,6 +402,11 @@ const track = steps => el("ol", { className: "track" }, steps.map(s => {
     el("time", { dateTime: s.occurred_at || "" }, day(s.occurred_at)),
     el("div", {}, el("strong", {}, rich(s.role_in_chain)), " ", badge(s.event_ref), el("div", {}, rich(s.summary))));
 }));
+// read by code from the promise records, so a delivery date the model left out is still shown
+const openPromises = d => [el("h2", {}, "Open promises on record", srcPill(d.gate.unchecked ? "ex" : "rec")),
+  d.report.open_promises.length ? el("ul", { className: "plain" }, d.report.open_promises.map(p =>
+    el("li", {}, `${p.description}: due ${day(p.due_date)}, ${p.promised_by} `, badge(alias(p)))))
+    : note("No promise with a date still ahead is on record.")];
 const asOf = d => `Report from ${when(d.created_at)}, as of ${day(d.reference_date)}.`;
 
 /* ---------- case workflow (check, hand off, resolve) ---------- */
@@ -667,7 +675,9 @@ const trustLine = d => {
   const edited = d.report.root_cause.edited_by;
   return el("p", { className: "trust" + (v.pct === 100 ? "" : " warn") },
     edited ? `Conclusion corrected by ${edited}; the citation check covers the AI text only. ` : "", v.pct === 100
-    ? `✓ All ${v.mapped} source references and ${v.quotes} quotes match the stored messages.`
+    ? `✓ All ${v.mapped} source references and ${v.quotes} quotes exist in the stored messages. ` +
+      (v.replaced ? `${v.replaced} of the model's ${v.written} quotes did not match and were replaced with source text. ` : "") +
+      "Code has not checked that each source supports its sentence."
     : v.pct === null ? "This report cites no sources. Verify it by hand before using it."
     : `Only ${percent(v.pct)} of citations could be verified. Check the sources before using this.`);
 };
@@ -681,13 +691,13 @@ function overviewPage() {
     const open = items.filter(c => c.status !== "Completed" && c.status !== "Cancelled");
     const issues = found.issues.filter(i => i.status !== "Resolved");
     return [el("div", { className: "metrics" }, tile("Total events", m.total_events, `${m.signal_events} carry signal`),
-        tile("Commitments", m.total_commitments), tile("Overdue commitments", m.overdue_commitments),
+        tile("Commitments", m.total_commitments), tile("Overdue commitments", m.overdue_commitments, `as of ${day(o.as_of)}`),
         tile("Unresolved issues", m.unresolved_issues ?? "—", m.unresolved_issues === null ? "not investigated yet" : null),
         tile("Unverified", m.unverified_commitments, "kept, no proof found")),
       el("div", { className: "two" },
         panel("Situation and escalation reason", "ai", d ? [note(asOf(d)), draftLine(d),
           el("p", {}, el("strong", {}, "Client complaint: "), d.complaint_text),
-          el("p", { className: "cause" }, rich(d.report.root_cause.summary)), trustLine(d),
+          el("p", { className: "cause" }, rich(d.report.root_cause.summary)), trustLine(d), openPromises(d),
           d.report.root_cause.contributing_factors.length ? [el("h2", {}, "Contributing factors"),
             bullets(d.report.root_cause.contributing_factors)] : null] : noReport()),
         panel("Key historical events", "ai", d ? [d.report.causal_timeline.length ? track(d.report.causal_timeline.slice(0, 6))
@@ -804,7 +814,7 @@ function findingsPage() {
             c.resolution_event_id ? viewButton(c.resolution_event_id)
               : el("span", { className: "muted" }, c.stored_status === "KEPT" ? "No message found" : "—"), check(c)]))
           : note("No commitments match."),
-        note(`Judged as of today. A passed deadline shows as Overdue, never as Completed. Unverified means marked kept but no message proves it. ` +
+        note(`Judged as of ${day(items[0]?.as_of)}, the newest message. A passed deadline shows as Overdue, never as Completed. Unverified means marked kept but no message proves it. ` +
           (d ? `The saved report judges overdue as of ${day(d.reference_date)}, so its list can differ.` : "")));
     };
     draw();
@@ -869,7 +879,8 @@ function reportPage() {
         " · ", el("a", { href: "#", onclick: e => { e.preventDefault(); window.print(); } }, "Print / save as PDF"))
         : el("p", { className: "noprint" }, link(`#/p/${d.project_code}/case`, "Check and approve it to download")),
       trustLine(d),
-      panel("1. What happened", "ai", el("p", { className: "cause" }, rich(r.root_cause.summary)), track(r.causal_timeline)),
+      panel("1. What happened", "ai", el("p", { className: "cause" }, rich(r.root_cause.summary)), openPromises(d),
+        track(r.causal_timeline)),
       panel("2. Who was involved", "rec", people.length ? el("p", {}, people.join(", ")) : note("None recorded.")),
       panel("3. What was promised", d.gate.unchecked ? "ex" : "rec", r.promises_ledger.length ? table(["Promise", "Promised by", "Promised on", "Due", "Status", "Source"],
         r.promises_ledger.map(p => [[p.description, clientPill(p)], p.promised_by, el("span", { className: "date" }, day(p.promised_at)),
@@ -997,7 +1008,7 @@ async function run() {
         }
         if (m.stage === "synthesis") advance(secs(m.llm_s), m.token_savings_pct === null ? null : `~${percent(m.token_savings_pct)} token savings (est.)`,
           m.model, m.model && tokens(m.input_tokens, m.output_tokens), ...fellBack(m.failed));
-        if (m.stage === "guard") advance("checked", "references and quotes verified");
+        if (m.stage === "guard") advance("checked", "sources and quotes exist; meaning not checked");
         if (m.stage === "done") finished = true;
       }
     }

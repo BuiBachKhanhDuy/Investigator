@@ -243,6 +243,35 @@ project_commitments AS (
     LEFT JOIN actors a ON c.promised_by = a.id
     WHERE e.occurred_at <= COALESCE($4::TIMESTAMPTZ, NOW())
       AND c.status IN ('BROKEN', 'DELAYED', 'KEPT', 'PENDING')
+),
+
+-- STEP 6: replies to anything already retrieved, so a question is not shown without its answer
+--         (e.g. a request found as a child, and the approval that replies to it)
+found AS (
+    SELECT event_id FROM semantic_and_keyword_hits
+    UNION SELECT event_id FROM distinct_causal_parents
+    UNION SELECT event_id FROM causal_children
+    UNION SELECT event_id FROM silence_gaps_48h
+    UNION SELECT event_id FROM project_commitments
+),
+
+follow_up_replies AS (
+    SELECT
+        'CAUSAL_CHILD_EVENT'::TEXT AS finding_type,
+        ct.id AS event_id,
+        ct.occurred_at,
+        ct.source_channel,
+        ct.event_type,
+        ct.actor_name,
+        ct.actor_role,
+        'Reply to a retrieved message'::TEXT AS metric_detail,
+        ct.summary,
+        ct.raw_content,
+        ct.parent_event_id,
+        ct.thread_ref
+    FROM clean_timeline ct
+    WHERE ct.parent_event_id IN (SELECT event_id FROM found)
+      AND ct.id NOT IN (SELECT event_id FROM found)
 )
 
 -- FINAL OUTPUT: Hợp nhất ngữ cảnh theo trình tự thời gian để đưa vào Investigator Agent
@@ -256,5 +285,7 @@ SELECT * FROM (
     SELECT * FROM silence_gaps_48h
     UNION ALL
     SELECT * FROM project_commitments
+    UNION ALL
+    SELECT * FROM follow_up_replies
 ) unified_investigation_context
 ORDER BY occurred_at ASC, finding_type;

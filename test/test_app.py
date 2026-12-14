@@ -71,8 +71,11 @@ def test_page_reports_and_evidence():
 
 
 def test_project_views():
-    from datetime import datetime, timedelta, timezone
-    now, past = datetime.now(timezone.utc), datetime.now(timezone.utc) - timedelta(days=3)
+    from datetime import date, timedelta
+    now, past = date(2026, 12, 10), date(2026, 12, 7)
+    assert app.brief_status("PENDING", now, False, now) == "Pending", "due on the day itself is not late"
+    assert app.brief_status("BROKEN", None, False, now) == "Broken"  # no date: not overdue
+    assert app.brief_status("BROKEN", past, False, now) == "Overdue"
     assert app.brief_status("PENDING", past, False, now) == "Overdue"  # a passed deadline is never Completed
     assert app.brief_status("KEPT", past, False, now) == "Unverified"
     assert app.brief_status("KEPT", past, True, now) == "Completed"
@@ -85,6 +88,9 @@ def test_project_views():
         assert status == 200 and view["metrics"]["signal_events"] < view["metrics"]["total_events"]
         status, rows = call("/api/projects/INV-001/commitments")
         assert status == 200 and len(rows) == view["metrics"]["total_commitments"]
+        # the overview and the report must count the same overdue promises
+        ledger = call("/api/reports/INV-001")[1]["report"]["promises_ledger"]
+        assert view["metrics"]["overdue_commitments"] == sum(p["overdue"] and p["side"] == "team" for p in ledger)
         status, tl = call("/api/projects/INV-001/timeline?channel=EMAIL")
         times = [e["occurred_at"] for e in tl["events"]]
         assert status == 200 and tl["total"] and times == sorted(times)
@@ -250,8 +256,8 @@ def test_ask():
 
 
 def test_page_data():
-    from datetime import datetime, timedelta, timezone
-    now = datetime.now(timezone.utc)
+    from datetime import date, timedelta
+    now = date(2026, 12, 10)
     assert app.brief_status("CANCELLED", now - timedelta(days=9), False, now) == "Cancelled"  # never Overdue
     with server() as call:
         status, projects = call("/api/projects")

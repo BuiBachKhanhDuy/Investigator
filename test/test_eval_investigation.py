@@ -82,6 +82,15 @@ def test_unproven_finding():
     assert proven({**v, "verdict": "NO"})["verdict"] == "NO" and proven({**v, "id": "M1"})["verdict"] == "YES"
 
 
+def test_ledger_ok():
+    gold = {"status": "BROKEN", "due_date": "2026-11-27T16:59:00Z", "flagged_by_overdue_rule": True}
+    row = lambda status, due: {"status": status, "overdue": status != "KEPT", "due_date": due}
+    two = [row("BROKEN", "2026-11-27"), row("PENDING", "2026-12-01")]
+    assert eval_investigation.ledger_ok(two, gold) and eval_investigation.ledger_ok(two[::-1], gold)
+    assert not eval_investigation.ledger_ok([row("PENDING", "2026-11-27"), row("BROKEN", "2026-12-01")], gold)
+    assert not eval_investigation.ledger_ok([], gold)
+
+
 def test_parent_relation():
     def event(i, parent=None, thread=None, tags=()):
         return {"fixture_id": i, "parent_fixture_id": parent, "thread_ref": thread, "tags": list(tags)}

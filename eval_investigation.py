@@ -253,15 +253,23 @@ def proven(verdict: dict) -> dict:
     return verdict
 
 
+def ledger_ok(entries: list[dict], gold: dict) -> bool:
+    """entries: the ledger rows of the gold promise's message. One message can hold several promises."""
+    same_day = [p for p in entries if (p["due_date"] or "")[:10] == (gold.get("due_date") or "")[:10]]
+    return any(p["status"] == gold["status"] and p["overdue"] == gold["flagged_by_overdue_rule"]
+               for p in same_day or entries)
+
+
 def score(run: dict, case: dict, fixtures: dict[str, str]) -> dict:
     report, ids = run["report"], run["ids"]
     key = set(case["key_evidence_fixture_ids"])
     in_context = {fixtures.get(i) for i in ids.values()} - {None}
     causal = [report["root_cause"], report["causal_timeline"]]
     status = {c["source_fixture_id"]: c for c in case["commitments"]}
-    ledger = {fixtures.get(p["event_id"]): p for p in report["promises_ledger"]}
-    matched = [f for f, c in status.items() if f in ledger and ledger[f]["status"] == c["status"]
-               and ledger[f]["overdue"] == c["flagged_by_overdue_rule"]]
+    ledger = {}
+    for p in report["promises_ledger"]:
+        ledger.setdefault(fixtures.get(p["event_id"]), []).append(p)
+    matched = [f for f, c in status.items() if ledger_ok(ledger.get(f, []), c)]
     latency = report["meta"]["latency"]
     must = set(case["retrieval_expectations"]["must_retrieve_fixture_ids"])
     return {

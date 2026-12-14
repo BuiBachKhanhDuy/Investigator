@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import investigator  # noqa: E402
 from investigator import (Report, build_ledger, format_context, guard_report, reference_time,  # noqa: E402
-                          resolve_aliases, unverified_quotes)
+                          is_overdue, open_promises, resolve_aliases, unverified_quotes)
 
 
 def row(**over):
@@ -118,6 +118,22 @@ def test_guard_timeline():
     assert [s["occurred_at"] for s in timeline] == sorted(s["occurred_at"] for s in timeline)
     assert timeline[0]["occurred_at"] == at(1).isoformat(), "dated by the database, not the model or the due date"
     assert "E20" in [s["event_ref"] for s in timeline], "an event the root cause cites was cut"
+
+
+def test_guard_marks_commitment_steps_with_the_record():
+    promise = {**tracker("2030-01-08", "BROKEN"), "actor_name": "Jason", "summary": "Commitment (BROKEN): send plan",
+               "promised_at": datetime(2030, 1, 7, tzinfo=timezone.utc)}
+    report, _ = guard_report(guarded(causal_timeline=[step("E1")], evidence_citations=[]), [promise])
+    assert report["causal_timeline"][0]["summary"] == step("E1")["summary"] + " (promise made this day by Jason; due 2030-01-08; BROKEN)"
+    assert report["causal_timeline"][0]["occurred_at"].startswith("2030-01-07")
+
+
+def test_open_promises():
+    promise = lambda due, **o: {"due_date": due, "status": "PENDING", "overdue": False, "side": "team", **o}
+    ledger = [promise("2030-02-01"), promise("2030-01-01"), promise(None), promise("2030-01-02", side="client"),
+              promise("2030-01-03", status="BROKEN"), promise("2029-01-01", overdue=True)]
+    assert [p["due_date"] for p in open_promises(ledger)] == ["2030-01-01", "2030-02-01"]
+    assert not is_overdue("CANCELLED", "2029-01-01", "2030-01-01") and is_overdue("DELAYED", "2029-01-01", "2030-01-01")
 
 
 def test_guard_issues():
