@@ -1,7 +1,7 @@
 """Live-demo web UI (Step 7): stored reports, live investigations with stage progress, evidence drawer.
 
 python app.py [--port 8000]   # then open http://127.0.0.1:8000
-Stdlib HTTP only, local only. Models: the same local Ollama models as investigator.py and embed.py.
+Stdlib HTTP only, served to this computer only. Writer models: llm.py (cloud first); embeddings: local Ollama.
 """
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import json
 import threading
 import traceback
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -19,12 +19,16 @@ import requests
 import embed as embedder
 from db import DATA, ENV, ROOT, connect
 from ingest import parse_ts
-from investigator import MODEL, ask as ask_project, investigate, reference_time
+from investigator import ask as ask_project, investigate, reference_time
+from llm import CHAIN, KEYS, provider
 
 INDEX = ROOT / "web" / "index.html"
 SCENARIOS = ("INV-001", "INV-002", "INV-003")
+CHECKS = ("cause", "promises", "issues", "actions")  # what a person confirms before a report counts as checked
+PROMISE_STATUSES = ("PENDING", "KEPT", "DELAYED", "BROKEN", "CANCELLED")
+MIGRATION = "ALTER TABLE commitments ADD COLUMN IF NOT EXISTS review JSONB"  # for databases made before reviews
 MAX_BODY = 256 * 1024  # far above the longest field, a 4,000-character complaint
-BUSY = threading.Lock()  # one GPU: one model job at a time
+BUSY = threading.Lock()  # one GPU and a per-minute token quota: one model job at a time
 
 
 class HttpError(Exception):
@@ -63,7 +67,9 @@ def stored_report(conn, project_code: str) -> dict:
         "SELECT source_channel, count(*), count(*) FILTER (WHERE is_noise) FROM events WHERE project_id = %s "
         "AND occurred_at <= %s GROUP BY 1 ORDER BY 1", (row[7], as_of))]
     workflow = report.pop("workflow", {})
-    return {"status": row[8], "workflow": workflow, "team": project_team(conn, row[7]),
+    if workflow.get("edit"):  # the stored AI text stays as written; every reader gets the person's correction
+        report["root_cause"].update(summary=workflow["edit"]["summary"], edited_by=workflow["edit"]["by"])
+    return {"status": row[8], "workflow": workflow, "gate": promise_gate(conn, row[7], report, row[1]), "team": project_team(conn, row[7]),
             "id": row[0], "created_at": row[1].isoformat(), "project_code": project_code, "complaint_text": row[2],
             "reference_date": (row[3] or {}).get("reference_date"), "total_events_in_project": row[4],
             "filtered_events_count": row[5], "report": report, "events": events, "channels": channels}
@@ -78,34 +84,64 @@ def project_team(conn, project_id) -> list[dict]:
                 "GROUP BY 1, 2 ORDER BY 3 DESC, 1", (project_id,))]
 
 
+def promise_gate(conn, project_id, report: dict, made: datetime) -> dict:
+    """What stops approval: promises of this report nobody checked, or a promise corrected after it was written."""
+    cited = [p["event_id"] for p in report.get("promises_ledger", []) if p.get("event_id")]
+    unchecked, = conn.execute("SELECT count(*) FROM commitments WHERE source_event_id = ANY(%s::uuid[]) "
+                              "AND review IS NULL", (cited,)).fetchone()
+    stale, = conn.execute("SELECT EXISTS (SELECT 1 FROM commitments WHERE project_id = %s "
+                          "AND (review->>'changed_at')::timestamptz > %s)", (project_id, made)).fetchone()
+    return {"unchecked": unchecked, "stale": stale}
+
+
 def update_workflow(conn, body: dict) -> dict:
-    """One human step on a saved escalation: approve -> assign -> resolve -> close, or reopen."""
+    """One human step on a saved escalation: approve (or reject, edit) -> assign -> resolve -> close, or reopen."""
     action = text_field(body, "action", 20)
     try:
         key = uuid.UUID(text_field(body, "id", 40))
     except ValueError:
         raise HttpError(400, "id must be a UUID") from None
-    row = conn.execute("SELECT status, investigation_report->'workflow', project_id FROM escalations "
-                       "WHERE id = %s AND investigation_report IS NOT NULL FOR UPDATE", (key,)).fetchone()
+    row = conn.execute("SELECT status, investigation_report->'workflow', project_id, investigation_report, created_at "
+                       "FROM escalations WHERE id = %s AND investigation_report IS NOT NULL FOR UPDATE",
+                       (key,)).fetchone()
     if not row:
         raise HttpError(404, "no such escalation")
     status, flow = row[0], row[1] or {}
     active = status in ("OPEN", "INVESTIGATING")
-    allowed = {"approve": active and not flow.get("approved_at"), "assign": active and bool(flow.get("approved_at")),
-               "resolve": active and bool(flow.get("owner")), "close": status == "RESOLVED",
-               "reopen": status in ("RESOLVED", "CLOSED")}
+    unapproved = active and not flow.get("approved_at")
+    allowed = {"approve": unapproved, "reject": unapproved, "edit": unapproved,
+               "assign": active and bool(flow.get("approved_at")), "resolve": active and bool(flow.get("owner")),
+               "close": status == "RESOLVED", "reopen": status in ("RESOLVED", "CLOSED")}
     if not allowed.get(action):
         raise HttpError(409, f"cannot {action} this case now; reload to see where it is")
     now = datetime.now(timezone.utc).isoformat()
     entry = {"action": action, "at": now}
+    if action in ("approve", "assign") and promise_gate(conn, row[2], row[3], row[4])["stale"]:
+        raise HttpError(409, "promise records changed after this report; investigate again")
+    if action in ("approve", "reject", "edit"):
+        entry["by"] = text_field(body, "reviewer", 100)  # self-declared: the app has no login
     if action == "approve":
-        flow["approved_at"] = now
+        if body.get("checks") != list(CHECKS):
+            raise HttpError(400, "confirm every section before approving")
+        if promise_gate(conn, row[2], row[3], row[4])["unchecked"]:
+            raise HttpError(409, "check this report's promises on the Findings page first")
+        flow.update(approved_at=now, approved_by=entry["by"])
+        flow.pop("rejected", None)
+    elif action == "reject":
+        entry["reason"] = text_field(body, "reason", 2000)
+        flow["rejected"] = {"by": entry["by"], "at": now, "reason": entry["reason"]}
+    elif action == "edit":
+        flow["edit"] = {"by": entry["by"], "at": now, "summary": text_field(body, "summary", 4000)}
+        flow.pop("rejected", None)
     elif action == "assign":
         owner = text_field(body, "owner", 100)
         if owner not in [person["name"] for person in project_team(conn, row[2])]:
             raise HttpError(400, "owner must be someone on this project")
         flow["owner"] = entry["owner"] = owner
         flow["note"] = entry["note"] = text_field(body, "note", 2000, required=False)
+    elif action == "reopen":  # a reopened case is checked and handed off again
+        for name in ("approved_at", "approved_by", "owner", "note"):
+            flow.pop(name, None)
     status = {"resolve": "RESOLVED", "close": "CLOSED", "reopen": "INVESTIGATING"}.get(action, status)
     flow["history"] = flow.get("history", []) + [entry]
     conn.execute("UPDATE escalations SET status = %s, investigation_report = "
@@ -113,6 +149,42 @@ def update_workflow(conn, body: dict) -> dict:
                  (status, json.dumps(flow), key))
     conn.commit()
     return {"status": status, "workflow": flow}
+
+
+def review_commitment(conn, body: dict) -> dict:
+    """A person confirms or corrects what the AI recorded about one promise. The earlier values stay in history."""
+    try:
+        key = uuid.UUID(text_field(body, "id", 40))
+    except ValueError:
+        raise HttpError(400, "id must be a UUID") from None
+    reviewer, status = text_field(body, "reviewer", 100), text_field(body, "status", 20)
+    if status not in PROMISE_STATUSES:
+        raise HttpError(400, "unknown status")
+    try:
+        day = text_field(body, "due_date", 10, required=False)
+        day = date.fromisoformat(day) if day else None
+    except ValueError:
+        raise HttpError(400, "due_date must be YYYY-MM-DD") from None
+    row = conn.execute("SELECT status, due_date, review FROM commitments WHERE id = %s FOR UPDATE", (key,)).fetchone()
+    if not row:
+        raise HttpError(404, "no such promise")
+    old_status, old_due, review = row[0], row[1], row[2] or {}
+    old_day = old_due and old_due.astimezone(timezone.utc).date()
+    # an unchanged day keeps its stored time; a new one is the end of that business day, as ingestion writes it
+    due = old_due if day == old_day else day and datetime(day.year, day.month, day.day, 16, 59, tzinfo=timezone.utc)
+    changed = status != old_status or day != old_day
+    now = conn.execute("SELECT now()").fetchone()[0].isoformat()
+    review.update(by=reviewer, at=now)
+    if changed:
+        review["changed_at"] = now
+        review["history"] = review.get("history", []) + [
+            {"by": reviewer, "at": now, "status": old_status, "due_date": old_day and old_day.isoformat()}]
+    # the message the AI cited as proof belongs to the status it chose, so a new status drops it
+    conn.execute("UPDATE commitments SET status = %s, due_date = %s, review = %s::jsonb, "
+                 "resolution_event_id = CASE WHEN %s THEN resolution_event_id END WHERE id = %s",
+                 (status, due, json.dumps(review), status == old_status, key))
+    conn.commit()
+    return {"changed": changed}
 
 
 def event_detail(conn, event_id: str) -> dict:
@@ -174,11 +246,13 @@ def commitments(conn, code: str) -> list[dict]:
     project_id = project_row(conn, code)[0]
     now = datetime.now(timezone.utc)
     return [{"id": r[0], "description": r[1], "promised_by": r[2], "created_at": r[3].isoformat(),
-             "due_date": r[4] and r[4].isoformat(), "stored_status": r[5], "status": brief_status(r[5], r[4], bool(r[6]), now),
+             "due_date": r[4] and r[4].isoformat(), "stored_status": r[5], "checked_by": r[8],
+             # a person confirming KEPT is proof enough
+             "status": brief_status(r[5], r[4], bool(r[6] or r[8]), now),
              "source_event_id": r[7], "resolution_event_id": r[6] and str(r[6])}
             for r in conn.execute(
                 "SELECT c.id::text, c.description, a.full_name, e.occurred_at, c.due_date, c.status, c.resolution_event_id, "
-                "c.source_event_id::text FROM commitments c JOIN events e ON e.id = c.source_event_id "
+                "c.source_event_id::text, c.review->>'by' FROM commitments c JOIN events e ON e.id = c.source_event_id "
                 "LEFT JOIN actors a ON a.id = c.promised_by WHERE c.project_id = %s ORDER BY e.occurred_at", (project_id,))]
 
 
@@ -224,6 +298,8 @@ def issues(conn, code: str) -> dict:
 def report_markdown(conn, code: str) -> str:
     """The stored report as Markdown, answering the brief's seven questions. Refs [E3] are listed under Sources."""
     data = stored_report(conn, code)
+    if not data["workflow"].get("approved_at") or data["gate"]["stale"]:
+        raise HttpError(409, "a draft cannot be exported: a person has to check the report first")
     r, events = data["report"], data["events"]
     name = project_row(conn, code)
     none = "_None recorded._"
@@ -233,9 +309,9 @@ def report_markdown(conn, code: str) -> str:
     people = sorted({f"{e['actor_name']} ({e['actor_role'].lower().replace('_', ' ')})" if e.get("actor_role") else e["actor_name"]
                      for e in events.values() if e["actor_name"]})
     flow = data["workflow"]
-    checked = (f"Checked and approved by a person on {day(flow['approved_at'])}"
-               + (f"; owner {flow['owner']}" if flow.get("owner") else "") + ".") if flow.get("approved_at") \
-        else "Not yet checked by a person: treat the AI-written parts as unverified."
+    checked = (f"Checked and approved by {flow.get('approved_by', 'a person')} on {day(flow['approved_at'])}"
+               + (f"; owner {flow['owner']}" if flow.get("owner") else "")
+               + (f"; conclusion corrected by {flow['edit']['by']}" if flow.get("edit") else "") + ".")
     open_issues = [i for i in r.get("issues", []) if i["status"] != "Resolved"]
     new = "_Not in this report; investigate again to add it._"
     parts = [f"# Investigation report: {name[2]}, {name[1]} ({code})",
@@ -257,6 +333,10 @@ def report_markdown(conn, code: str) -> str:
                       for i in open_issues]) if "issues" in r else new,
              "", "## 7. Next actions (AI-written suggestions)", bullets(r["next_actions"]) if "next_actions" in r else new, "",
              "## Not settled by the evidence", bullets(r["missing_information"]) if "missing_information" in r else new, "",
+             "## How this report was produced",
+             bullets(f"{s['step']}: {s['model'] or s['engine']}; tokens in {'not recorded' if s['input_tokens'] is None else s['input_tokens']}, "
+                     f"out {'not recorded' if s['output_tokens'] is None else s['output_tokens']}"
+                     for s in r.get("meta", {}).get("steps", [])) if r.get("meta", {}).get("steps") else new, "",
              "## Sources"]
     for alias, event_id in r.get("alias_map", {}).items():
         e = events.get(event_id, {})
@@ -280,7 +360,9 @@ def settings() -> dict:
         up = requests.get(embedder.OLLAMA_URL.replace("/api/embed", "/api/tags"), timeout=2).ok
     except requests.RequestException:
         up = False
-    return {"investigator_model": MODEL, "embedding_model": embedder.MODEL,
+    chain = [{"model": m, "engine": provider(m), "ready": bool(ENV.get(KEYS[provider(m)])) if provider(m) in KEYS else up}
+             for m in CHAIN]
+    return {"investigator_models": chain, "embedding_model": embedder.MODEL,
             "embedding_dims": embedder.DIMS, "ollama_reachable": up, "database": f"{ENV['DB_NAME']} on {ENV['DB_HOST']}",
             "model_job_running": BUSY.locked()}
 
@@ -410,10 +492,11 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     def post(self) -> None:
-        if self.path == "/api/workflow":  # no model involved, so it does not wait for BUSY
+        human = {"/api/workflow": update_workflow, "/api/commitments/review": review_commitment}
+        if self.path in human:  # no model involved, so it does not wait for BUSY
             body = self.body()
             with connect() as conn:
-                result = update_workflow(conn, body)
+                result = human[self.path](conn, body)
             return self.send(200, result)
         if self.path == "/api/ask":
             body = self.body()
@@ -472,6 +555,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
+    with connect() as conn:
+        conn.execute(MIGRATION)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"The Investigator: http://127.0.0.1:{args.port}  (Ctrl+C to stop)")
     try:

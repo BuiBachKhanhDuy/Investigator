@@ -289,11 +289,11 @@ def persist(conn, events: list[dict], projects: dict, actors: dict, reset: bool)
             conn.execute(
                 "INSERT INTO commitments (id, project_id, source_event_id, promised_by, description, due_date, status) "
                 "VALUES (%s,%s,%s,%s,%s,%s,'PENDING') ON CONFLICT (id) DO UPDATE SET "
-                "description = EXCLUDED.description, due_date = EXCLUDED.due_date",
+                "description = EXCLUDED.description, due_date = EXCLUDED.due_date WHERE commitments.review IS NULL",
                 (uid("commitment", event_key(e)), project_id, e["id"], actor_id,
                  out.commitment_description or out.summary, due_date(out.due_date, e["occurred_at"])))
         else:  # reclassified on a re-run
-            conn.execute("DELETE FROM commitments WHERE source_event_id = %s", (e["id"],))
+            conn.execute("DELETE FROM commitments WHERE source_event_id = %s AND review IS NULL", (e["id"],))
     print(f"written: {len(events)} events, {commitments} commitments")
 
 
@@ -379,7 +379,7 @@ def link_project(conn, code: str, project_id, pass1: dict) -> None:
                  (agreed,))
     for j, c in enumerate(commitments):
         status, i = resolved.get(j, ("PENDING", None))
-        conn.execute("UPDATE commitments SET status = %s, resolution_event_id = %s WHERE id = %s",
+        conn.execute("UPDATE commitments SET status = %s, resolution_event_id = %s WHERE id = %s AND review IS NULL",
                      (status, None if i is None else events[i][0], c[0]))
     print(f"{code} pass 2: {len(parents)} parent links ({len(known)} from pass 1, {len(result.parent_links)} proposed), "
           f"{len(resolved)}/{len(commitments)} commitments resolved")

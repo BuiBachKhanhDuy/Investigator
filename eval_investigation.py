@@ -4,7 +4,7 @@ python eval_investigation.py             # 9 investigations + judge, saved to ev
 python eval_investigation.py --resume    # only what eval_runs.json is still missing (after a failed run)
 python eval_investigation.py --rescore   # re-print the tables from eval_runs.json, no model calls
 The escalations rows the runs insert are deleted again. investigator.py never sees the labels or the judge.
-Reports are written by local Ollama. The judge is Gemini (env JUDGE_MODEL), a different model family from the writer:
+Reports are written by the chain in llm.py; set INVESTIGATOR_MODEL to one model to measure it. The judge is Gemini (env JUDGE_MODEL), a different model family from the writer:
 it receives the reports, the checks and the benchmark messages, so run it on synthetic data only. One call per case,
 cached in .extract_cache/, so scoring the same reports again costs no quota (free tier: about 20 calls a day).
 """
@@ -398,7 +398,8 @@ def main() -> None:
     raw_by_fixture = {f: raw for _, f, raw in rows}
     runs = (json.loads(RUNS.read_text(encoding="utf-8")) if args.rescore
             else run_all(truth, raw_by_fixture, fixtures, args.resume))
-    print(f"\ninvestigator {runs[0]['report']['meta']['model']}, judge {JUDGE_MODEL}")
+    writers = sorted({str(r['report']['meta']['model']) for r in runs})  # more than one: the fallback chain was used
+    print(f"\ninvestigator {', '.join(writers)}, judge {JUDGE_MODEL}")
     print_report(runs, truth, fixtures)
     print("\n## Ingestion (eval_ingestion.py, against seed/events.jsonl)")
     eval_ingestion.main()

@@ -1,14 +1,13 @@
 """Investigator Agent (Step 4): complaint -> filtered context -> cited four-section report in `escalations`.
 
 python investigator.py [--project INV-001]   # runs the primary complaint_text of queries/escalations.json
-Reads no seed events or evaluation labels. Runs on local Ollama only. Model: env INVESTIGATOR_MODEL.
+Reads no seed events or evaluation labels. Writer models: llm.py (env INVESTIGATOR_MODEL). Embeddings are local.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
-import os
 import re
 import time
 from collections import Counter
@@ -21,13 +20,10 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from db import DATA, ROOT, connect
-from embed import DIMS, MODEL as EMBED_MODEL, embed, ollama_post, query, to_pg
+from embed import DIMS, MODEL as EMBED_MODEL, embed, query, to_pg
+from llm import chat
 from run_investigation import embed_vocabulary, extract_tags
 
-MODEL = os.environ.get("INVESTIGATOR_MODEL", "qwen3:4b")
-OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
-NUM_CTX = 12288  # prompt + answer
-MAX_OUTPUT = 5000
 MAX_TIMELINE = 12
 MAX_ISSUES = 8
 KEEP_LOADED = "30m"  # the CPU query embedder stays in RAM between requests
@@ -403,26 +399,24 @@ def tag_vocabulary(conn, project_id, reference_at: str) -> list[str]:
         "ORDER BY 1", (project_id, reference_at))]
 
 
-def chat(model: str, system: str, user: str, schema: dict) -> dict:
-    """One structured Ollama chat call; raises instead of returning a cut-off or silently truncated answer."""
-    body = ollama_post(OLLAMA_CHAT_URL, {
-        "model": model, "stream": False, "think": False, "format": schema,
-        "truncate": False, "shift": False,  # a prompt that does not fit must fail, not lose its oldest evidence
-        "options": {"temperature": 0, "num_ctx": NUM_CTX, "num_predict": MAX_OUTPUT},
-        "keep_alive": 0,  # fresh writer per answer: a loaded one words the same prompt differently depending on the last one
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}, 900)
-    if body.get("done_reason") == "length":
-        raise RuntimeError(f"answer cut off after {body.get('eval_count')} tokens (num_ctx {NUM_CTX})")
-    return body
-
-
 def call_llm(system: str, user: str) -> tuple[Report, dict]:
-    body = chat(MODEL, system, user, Report.model_json_schema())
+    body = chat(system, user, Report)
     seconds = lambda key: round(body.get(key, 0) / 1e9, 2)
     stats = {"load_s": seconds("load_duration"), "prompt_s": seconds("prompt_eval_duration"),
              "write_s": seconds("eval_duration"), "prompt_tokens": body.get("prompt_eval_count"),
-             "output_tokens": body.get("eval_count")}
+             "output_tokens": body.get("eval_count"), "model": body.get("model"), "provider": body.get("provider"),
+             "failed": body.get("failed", []), "quota_left": body.get("quota_left")}
     return Report.model_validate_json(body["message"]["content"]), stats
+
+
+ENGINES = {"groq": "Groq (cloud)", "gemini": "Gemini API (cloud)", "ollama": "Ollama (this computer)"}
+
+
+def step(name: str, engine: str, seconds: float, model: str | None = None, input_tokens: int | None = 0,
+         output_tokens: int | None = 0, **more) -> dict:
+    """One line of the run's ledger. Tokens are 0 where no model runs and None where they were not recorded."""
+    return {"step": name, "engine": engine, "model": model, "input_tokens": input_tokens,
+            "output_tokens": output_tokens, "seconds": None if seconds is None else round(seconds, 2), **more}
 
 
 def investigate(conn, project_code: str, complaint_text: str, reference_date: str | None = None,
@@ -441,8 +435,9 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     vocabulary = tag_vocabulary(conn, project, reference_at)
     counted = time.perf_counter()
     progress("ingest", total_events=total, duration_s=round(counted - start, 2))
-    vocab_vecs = cached_vocabulary(project_code, vocabulary)
-    vector = embed([query(complaint_text)], keep_alive=KEEP_LOADED, cpu=True)[0]
+    vocab_vecs = cached_vocabulary(project_code, vocabulary)  # tags are embedded once per tag list, not per run
+    embed_usage: dict = {}
+    vector = embed([query(complaint_text)], keep_alive=KEEP_LOADED, cpu=True, usage=embed_usage)[0]
     tags = extract_tags(complaint_text, vector, vocab_vecs)
     embedded = time.perf_counter()
 
@@ -460,7 +455,8 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     # filtered_events_count = distinct events sent to the LLM; one event can appear as several [Ek] rows
     filtered = len({r["event_id"] for r in rows})
     progress("retrieval", embedding_s=round(embedded - counted, 2), sql_s=round(retrieved - embedded, 2),
-             hits=hits, total_events=total, filtered_events=filtered,
+             hits=hits, total_events=total, filtered_events=filtered, embed_model=EMBED_MODEL,
+             embed_tokens=embed_usage.get("tokens"),
              ledger=build_ledger(rows, reference_date))  # records, not model text: safe to show before the report
 
     context, ids, raws = format_context(rows, reference_date)
@@ -484,7 +480,9 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
                  "causal_timeline": [], "evidence_citations": [], "issues": [],
                  "next_actions": [], "missing_information": ["no evidence was retrieved for this project"]}
     answered = time.perf_counter()
-    progress("synthesis", llm_s=round(answered - retrieved, 2), token_savings_pct=savings)
+    progress("synthesis", llm_s=round(answered - retrieved, 2), token_savings_pct=savings, model=stats.get("model"),
+             input_tokens=stats.get("prompt_tokens"), output_tokens=stats.get("output_tokens"),
+             failed=stats.get("failed", []))
     report, changes = guard_report(draft, rows)
     report["promises_ledger"] = build_ledger(rows, reference_date)
     report, unmapped = resolve_aliases(report, ids)
@@ -505,7 +503,21 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     progress("guard", guard_s=round(guarded - answered, 2))
     latency = {"filter_s": counted - start, "embedding_s": embedded - counted, "sql_s": retrieved - embedded,
                "llm_s": answered - retrieved, "guard_s": guarded - answered, "total_s": guarded - start}
-    report["meta"] = {"model": MODEL, "context_items": len(rows), "llm": stats, "guard": changes,
+    extractors = ", ".join(str(r[0]) for r in conn.execute(
+        "SELECT DISTINCT raw_payload->'extraction_meta'->>'extractor_model' FROM events WHERE project_id = %s "
+        "AND raw_payload ? 'extraction_meta' ORDER BY 1", (project,)) if r[0])
+    writer = stats.get("model")
+    steps = [
+        step("Read and label messages (when loaded)", "Model, at load time", None, extractors or None, None, None),
+        step("Filter out noise", "SQL", latency["filter_s"]),
+        step("Embed the complaint", ENGINES["ollama"], latency["embedding_s"], EMBED_MODEL, embed_usage.get("tokens")),
+        step("Find the evidence", "SQL + pgvector", latency["sql_s"]),
+        step("Write the report", ENGINES.get(stats.get("provider"), "No model: nothing retrieved"), latency["llm_s"],
+             writer, stats.get("prompt_tokens"), stats.get("output_tokens"), failed=stats.get("failed", []),
+             quota_left=stats.get("quota_left")),
+        step("Check the citations", "Code", latency["guard_s"]),
+    ]
+    report["meta"] = {"model": writer, "steps": steps, "context_items": len(rows), "llm": stats, "guard": changes,
                       "hits": hits, "token_savings_pct": savings,
                       "latency": {k: round(v, 2) for k, v in latency.items()}}
     filters = {"project_code": project_code, "reference_date": reference_date, "tags": tags}
@@ -542,8 +554,7 @@ def answer_question(rows: list[dict], question: str, reference_date: str) -> dic
         return {"answer": "The evidence does not show this: nothing relevant was retrieved for this project.",
                 "evidence_citations": [], "alias_map": {}, "unmapped_refs": [], "unverified_quotes": []}
     context, ids, raws = format_context(rows, reference_date)
-    body = chat(MODEL, ASK_PROMPT, f"REFERENCE DATE: {reference_date}\n\nQUESTION\n{question}\n\nEVIDENCE\n{context}",
-                Answer.model_json_schema())
+    body = chat(ASK_PROMPT, f"REFERENCE DATE: {reference_date}\n\nQUESTION\n{question}\n\nEVIDENCE\n{context}", Answer)
     given = Answer.model_validate_json(body["message"]["content"])
     draft = {"root_cause": {"summary": given.answer, "contributing_factors": [], "communication_gaps": [],
                             "citations": []}, "causal_timeline": [], "evidence_citations": [c.model_dump() for c in given.evidence_citations]}
@@ -553,6 +564,8 @@ def answer_question(rows: list[dict], question: str, reference_date: str) -> dic
     resolved["unverified_quotes"] = unverified_quotes(resolved, raws)
     if unmapped or resolved["unverified_quotes"]:
         raise RuntimeError(f"citation guard failed: unmapped {unmapped}, quotes {resolved['unverified_quotes']}")
+    resolved.update(model=body.get("model"), input_tokens=body.get("prompt_eval_count"),
+                    output_tokens=body.get("eval_count"), failed=body.get("failed", []))
     return resolved
 
 
@@ -563,7 +576,8 @@ def ask(conn, project_code: str, question: str) -> dict:
         raise ValueError(f"unknown project {project_code}")
     reference_date, reference_at = reference_time(None)
     vocabulary = tag_vocabulary(conn, found[0], reference_at)
-    vector = embed([query(question)], keep_alive=KEEP_LOADED, cpu=True)[0]
+    embed_usage: dict = {}
+    vector = embed([query(question)], keep_alive=KEEP_LOADED, cpu=True, usage=embed_usage)[0]
     tags = extract_tags(question, vector, cached_vocabulary(project_code, vocabulary))
     cursor = RawCursor(conn)
     cursor.execute((ROOT / "investigate_cte.sql").read_text(encoding="utf-8"), [found[0], to_pg(vector), tags, reference_at])
@@ -573,7 +587,8 @@ def ask(conn, project_code: str, question: str) -> dict:
     promised = dict(conn.execute("SELECT id, occurred_at FROM events WHERE id = ANY(%s)", (tracked,)).fetchall())
     for r in rows:
         r["promised_at"] = promised.get(r["event_id"])
-    return {**answer_question(rows, question, reference_date), "question": question, "context_items": len(rows), "model": MODEL}
+    return {**answer_question(rows, question, reference_date), "question": question, "context_items": len(rows),
+            "embed_model": EMBED_MODEL, "embed_tokens": embed_usage.get("tokens")}
 
 
 def main() -> None:
@@ -589,7 +604,10 @@ def main() -> None:
             result = investigate(conn, esc["project_code"], esc["complaint_text"], esc.get("reference_date"))
             report = result["report"]
             latency = report["meta"]["latency"]
-            print(f"\n===== {esc['project_code']}  escalation {result['id']}  ({MODEL})")
+            print(f"\n===== {esc['project_code']}  escalation {result['id']}  ({report['meta']['model']})")
+            for s in report["meta"]["steps"]:
+                print(f"  {s['step']}: {s['engine']}, {s['model'] or 'no model'}, tokens "
+                      f"{s['input_tokens']} in / {s['output_tokens']} out, {s['seconds']}s")
             print(f"latency: embedding {latency['embedding_s']}s + sql {latency['sql_s']}s "
                   f"+ llm {latency['llm_s']}s = {latency['total_s']}s "
                   f"({'within' if latency['total_s'] < 10 else 'OVER'} the 10s target)")

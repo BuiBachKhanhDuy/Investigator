@@ -91,15 +91,15 @@ def test_project_views():
         assert {e["source_channel"] for e in tl["events"]} == {"EMAIL"}
         status, found = call("/api/projects/INV-001/issues")
         assert status == 200 and found["investigated"] and isinstance(found["issues"], list)
-        status, text = call("/api/reports/INV-001/export")
-        assert status == 200 and text.startswith("# Investigation report") and "## 7. Next actions" in text
-        assert "## Sources" in text and "- [E" in text, "every cited ref is listed under Sources"
+        flow = call("/api/reports/INV-001")[1]
+        ready = flow["workflow"].get("approved_at") and not flow["gate"]["stale"]
+        assert call("/api/reports/INV-001/export")[0] == (200 if ready else 409), "a draft is not exported"
         assert call("/api/reports/NOPE/export")[0] == 404
         status, channels = call("/api/projects/INV-001/sources")
         assert status == 200 and sum(c["total"] for c in channels) == view["metrics"]["total_events"]
         assert all(c["kept"] == c["total"] - c["noise"] for c in channels)
         status, conf = call("/api/settings")
-        assert status == 200 and conf["investigator_model"] and "password" not in json.dumps(conf).lower()
+        assert status == 200 and conf["investigator_models"] and "password" not in json.dumps(conf).lower()
         assert call("/api/projects/NOPE/overview")[0] == 404
         assert call("/api/projects/INV-001/timeline?page=x")[0] == 400
 
@@ -141,14 +141,41 @@ def test_workflow_rolled_back():
 
         assert step("assign", owner="Daniel Nguyen") == 409  # not checked by a human yet
         assert step("resolve") == 409
-        assert step("approve")["workflow"]["approved_at"]
+        ok = {"reviewer": "Tester", "checks": list(app.CHECKS)}
+        conn.execute("UPDATE commitments SET review = NULL")
+        assert step("approve", **ok) == 409  # its promises are not checked yet
+        assert step("reject", reviewer="Tester") == 400  # a rejection says why
+        assert step("reject", reviewer="Tester", reason="wrong cause")["workflow"]["rejected"]["by"] == "Tester"
+        assert step("edit", reviewer="Tester", summary="Corrected.")["workflow"]["edit"]
+        assert app.stored_report(conn, "INV-001")["report"]["root_cause"]["summary"] == "Corrected."
+        try:
+            app.report_markdown(conn, "INV-001")
+        except app.HttpError as err:
+            assert err.status == 409
+        else:
+            raise AssertionError("a draft was exported")
+        promises = app.commitments(conn, "INV-001")
+        for p in promises:
+            app.review_commitment(NoCommit(conn), {"id": p["id"], "reviewer": "Tester", "status": p["stored_status"],
+                                                   "due_date": (p["due_date"] or "")[:10]})
+        assert step("approve", reviewer="Tester", checks=["cause"]) == 400
+        assert step("approve", **ok)["workflow"]["approved_by"] == "Tester"
+        assert "approved by Tester" in app.report_markdown(conn, "INV-001")
         assert step("assign", owner="Sarah Miller") == 400  # the client cannot own it
         assert step("assign", owner="Daniel Nguyen", note="call today")["workflow"]["owner"] == "Daniel Nguyen"
         assert step("resolve")["status"] == "RESOLVED"
         assert step("close")["status"] == "CLOSED"
-        assert step("reopen")["status"] == "INVESTIGATING"
+        reopened = step("reopen")
+        assert reopened["status"] == "INVESTIGATING" and not {"approved_at", "owner"} & set(reopened["workflow"])
         saved = app.stored_report(conn, "INV-001")
-        assert [h["action"] for h in saved["workflow"]["history"]] == ["approve", "assign", "resolve", "close", "reopen"]
+        assert [h["action"] for h in saved["workflow"]["history"]] == [
+            "reject", "edit", "approve", "assign", "resolve", "close", "reopen"]
+        # correcting a promise after the report was written makes the report stale
+        conn.execute("UPDATE escalations SET created_at = now() - interval '1 day' WHERE id = %s", (case["id"],))
+        kept = next(p for p in promises if p["stored_status"] != "KEPT")
+        app.review_commitment(NoCommit(conn), {"id": kept["id"], "reviewer": "Tester", "status": "KEPT"})
+        assert next(p for p in app.commitments(conn, "INV-001") if p["id"] == kept["id"])["status"] == "Completed"
+        assert step("approve", **ok) == 409
         assert "workflow" not in saved["report"]
     finally:
         conn.rollback()
@@ -232,17 +259,35 @@ def test_page_data():
         found = call("/api/projects/INV-001/issues")[1]
         amap = call("/api/reports/INV-001")[1]["report"]["alias_map"]
         assert found["issues"] and all(i["latest_event_id"] == amap[i["latest_ref"]] for i in found["issues"])
+
+
+def approve_unsaved(conn):
+    """Mark every report approved inside the caller's transaction, which is rolled back."""
+    conn.execute("UPDATE escalations SET investigation_report = jsonb_set(investigation_report, '{workflow}', "
+                 "'{\"approved_at\": \"2026-12-10T00:00:00+00:00\"}') WHERE investigation_report IS NOT NULL")
+    conn.execute("UPDATE commitments SET review = review - 'changed_at'")
+
+
+def test_export():
+    conn = connect()
+    try:
+        approve_unsaved(conn)
         for code in app.SCENARIOS:  # every stored report exports, even the older ones without issues
-            status, text = call(f"/api/reports/{code}/export")
-            assert status == 200 and "## 2. Who was involved (from records)" in text, code
-            assert "(AI-written)" in text and ("Not yet checked by a person" in text or "approved by a person" in text)
+            text = app.report_markdown(conn, code)
+            assert text.startswith("# Investigation report") and "## 7. Next actions" in text, code
+            assert "## Sources" in text and "- [E" in text, "every cited ref is listed under Sources"
+            assert "(AI-written)" in text and "approved by a person" in text
         who_section = text.split("## 2. Who was involved (from records)")[1].split("##")[0]
         assert "(" in who_section, "people are listed with their role"
+    finally:
+        conn.rollback()
+        conn.close()
 
 
 def test_projects_without_a_current_report():
     conn = connect()
     try:
+        approve_unsaved(conn)
         conn.execute("UPDATE escalations SET investigation_report = investigation_report - 'issues' - 'delivered' "
                      "- 'next_actions' - 'missing_information' WHERE project_id = (SELECT id FROM projects WHERE project_code = 'INV-001')")
         listed = {p["project_code"]: p for p in app.list_projects(conn, {})}

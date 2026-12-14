@@ -44,10 +44,14 @@ def ollama_post(url: str, payload: dict, timeout: float) -> dict:
     return response.json()
 
 
-def embed(texts: list[str], keep_alive: int | str = -1, cpu: bool = False) -> list[list[float]]:
-    """cpu=True leaves the GPU to the chat model: an 8 GB card cannot hold both, and swapping costs 5-15 s."""
-    vectors = ollama_post(OLLAMA_URL, {"model": MODEL, "input": texts, "dimensions": DIMS, "keep_alive": keep_alive,
-                                       **({"options": {"num_gpu": 0}} if cpu else {})}, 300)["embeddings"]
+def embed(texts: list[str], keep_alive: int | str = -1, cpu: bool = False,
+          usage: dict | None = None) -> list[list[float]]:
+    """usage, if given, receives the token count. cpu=True leaves the GPU to the chat model: an 8 GB card cannot hold both, and swapping costs 5-15 s."""
+    body = ollama_post(OLLAMA_URL, {"model": MODEL, "input": texts, "dimensions": DIMS, "keep_alive": keep_alive,
+                                    **({"options": {"num_gpu": 0}} if cpu else {})}, 300)
+    vectors = body["embeddings"]
+    if usage is not None:
+        usage["tokens"] = body.get("prompt_eval_count")
     assert len(vectors) == len(texts), f"sent {len(texts)} texts, got {len(vectors)} vectors"
     assert all(len(v) == DIMS for v in vectors), f"expected {DIMS} dims, got {len(vectors[0])}"
     return vectors

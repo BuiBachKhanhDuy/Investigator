@@ -79,6 +79,7 @@ CREATE TABLE commitments (
     status              VARCHAR(30) NOT NULL DEFAULT 'PENDING'
         CHECK (status IN ('PENDING', 'KEPT', 'BROKEN', 'DELAYED', 'CANCELLED')),
     resolution_event_id UUID REFERENCES events(id),
+    review              JSONB, -- a person's check: {by, at, changed_at, history}; ingestion leaves checked rows alone
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

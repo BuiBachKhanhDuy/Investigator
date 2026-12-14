@@ -11,6 +11,7 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import embed as embedder  # noqa: E402
+import llm  # noqa: E402
 import investigator  # noqa: E402
 from investigator import (Report, build_ledger, format_context, guard_report, reference_time,  # noqa: E402
                           resolve_aliases, unverified_quotes)
@@ -202,12 +203,12 @@ def test_query_embedding_can_stay_off_the_gpu():
 
 
 def test_writer_is_unloaded_after_each_answer():
-    sent, real = [], investigator.ollama_post
-    investigator.ollama_post = lambda url, payload, timeout: sent.append(payload) or {"done_reason": "stop"}
+    sent, real = [], llm.ollama_post
+    llm.ollama_post = lambda url, payload, timeout: sent.append(payload) or {"done_reason": "stop"}
     try:
-        investigator.chat("m", "system", "user", {})
+        llm.ollama("m", "system", "user", Report)
     finally:
-        investigator.ollama_post = real
+        llm.ollama_post = real
     assert sent[0]["keep_alive"] == 0, "a writer left loaded words the same prompt differently"
 
 
@@ -349,7 +350,7 @@ def test_ask_retrieves_and_answers():
 
 def test_ollama_unreachable():
     try:
-        investigator.ollama_post("http://127.0.0.1:9/api/chat", {"model": "m"}, 5)
+        embedder.ollama_post("http://127.0.0.1:9/api/chat", {"model": "m"}, 5)
     except RuntimeError as err:
         assert "ollama serve" in str(err)
     else:

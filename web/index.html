@@ -49,7 +49,7 @@
 
   .flow { display:none; grid-template-columns:repeat(5,1fr); list-style:none; padding:0; margin:0 0 12px; background:var(--sheet);
     border:1px solid var(--line); border-radius:6px; overflow:hidden; }
-  main[data-page=overview] .flow, main[data-page=case] .flow { display:grid; }
+  main[data-page=case] .flow { display:grid; }
   .flow li { padding:8px 12px; border-top:3px solid var(--line); font-size:13px; color:var(--soft); }
   .flow li b { display:block; color:var(--ink); }
   .flow li.done { border-color:var(--green); }
@@ -183,6 +183,7 @@
           <h2>AI run</h2>
           <p class="muted" id="how-summary"></p>
           <ol class="stages" id="stages" aria-live="polite"></ol>
+          <div id="ledger"></div>
           <div class="bar" id="bar"></div>
           <div class="key" id="key"></div>
         </section>
@@ -288,7 +289,21 @@ function stage(i, status, big, ...lines) {
 function resetStages() {
   $("stages").replaceChildren(...STAGES.map(() => el("li")));
   STAGES.forEach((_, i) => stage(i, "", "—"));
-  $("bar").replaceChildren(); $("key").replaceChildren();
+  $("bar").replaceChildren(); $("key").replaceChildren(); $("ledger").replaceChildren();
+}
+const count = n => n === null || n === undefined ? "not recorded" : n.toLocaleString("en-US");
+const tokens = (input, output) => `${count(input)} in · ${count(output)} out tokens`;
+const fellBack = failed => (failed || []).map(f => `Fallback: ${f.model} did not answer (${f.error})`);
+// every step of the run: which engine and model did it, and what it cost
+function stepLedger(steps) {
+  $("ledger").replaceChildren(...(!steps ? [] : [el("h3", {}, "Model and tokens per step"),
+    table(["Step", "Done by", "Tokens in / out"], steps.map(s => [
+      el("span", {}, s.step, s.seconds === null ? null : el("div", { className: "muted" }, secs(s.seconds))),
+      el("span", {}, s.model || s.engine, s.model ? el("div", { className: "muted" }, s.engine) : null,
+        fellBack(s.failed).map(t => el("div", { className: "warn" }, t)),
+        s.quota_left?.tokens ? el("div", { className: "muted" }, `Quota left this minute: ${s.quota_left.tokens} tokens`) : null),
+      `${count(s.input_tokens)} / ${count(s.output_tokens)}`])),
+    note("\"not recorded\": tokens were not saved for that step.")]));
 }
 function timing(latency) {
   const parts = { Embedding: latency.embedding_s || 0, SQL: latency.sql_s || 0, LLM: latency.llm_s || 0 };
@@ -321,7 +336,9 @@ function savedStages(data) {
     `Embedding ${secs(latency.embedding_s)} · SQL ${secs(latency.sql_s)}`,
     hitText(meta.hits) || `${meta.context_items ?? "—"} context items`);
   stage(2, "done", secs(latency.llm_s), meta.token_savings_pct === undefined || meta.token_savings_pct === null
-    ? "Token savings not recorded" : `~${percent(meta.token_savings_pct)} token savings (est.)`, meta.model);
+    ? "Token savings not recorded" : `~${percent(meta.token_savings_pct)} token savings (est.)`, meta.model,
+    meta.llm && tokens(meta.llm.prompt_tokens, meta.llm.output_tokens), ...fellBack(meta.llm?.failed));
+  stepLedger(meta.steps);
   const repaired = meta.guard ? meta.guard.quote_fallbacks.length : 0;
   stage(3, v.pct === 100 ? "done" : "failed", v.pct === null ? "No citations" : `${percent(v.pct)} verified`,
     `${v.mapped} references · ${v.quotes} verbatim quotes`,
@@ -362,7 +379,7 @@ const track = steps => el("ol", { className: "track" }, steps.map(s => {
 const asOf = d => `Report from ${when(d.created_at)}, as of ${day(d.reference_date)}.`;
 
 /* ---------- case workflow (check, hand off, resolve) ---------- */
-const FLOW = [["Complaint received", "Client message"], ["AI investigation", "Local model"], ["Human check", "Is the report right?"],
+const FLOW = [["Complaint received", "Client message"], ["AI investigation", "Reads the evidence"], ["Human check", "Is the report right?"],
   ["Hand off", "Give it an owner"], ["Resolve", "Fix, reply, close"]];
 function caseStep(data) {
   if (!data) return 1;
@@ -371,7 +388,17 @@ function caseStep(data) {
   return data.workflow.approved_at ? 3 : 2;
 }
 const STATUS = ["", "Not investigated", "Needs check", "Needs owner", "In progress", "Closed"];
-const statusLabel = data => data && data.status === "RESOLVED" ? "Resolved" : STATUS[caseStep(data)];
+const statusLabel = data => data && data.status === "RESOLVED" ? "Resolved"
+  : caseStep(data) === 2 && data.workflow.rejected ? "Rejected" : STATUS[caseStep(data)];
+// a report counts as checked only while the promises it was built on stay unchanged
+const checkedReport = d => Boolean(d.workflow.approved_at) && !d.gate.stale;
+const draftLine = d => checkedReport(d) ? null : el("p", { className: "trust warn" }, d.gate.stale
+  ? "Promise records changed after this report. Investigate again before using it."
+  : "AI draft: no person has approved it yet.");
+// self-declared: the app has no login
+const reviewer = () => (localStorage.getItem("reviewer") || "").trim();
+const reviewerField = oninput => el("label", {}, "Your name", el("input", { maxLength: 100, value: reviewer(),
+  oninput: e => { localStorage.setItem("reviewer", e.target.value); if (oninput) oninput(); } }));
 
 function renderFlow(data) {
   const now = caseStep(data);
@@ -408,7 +435,8 @@ async function act(action, extra = {}) {
   const data = state.data;
   showError("");
   try {
-    Object.assign(data, await api("/api/workflow", post({ id: data.id, action, ...extra })));
+    await api("/api/workflow", post({ id: data.id, action, ...extra }));
+    Object.assign(data, await api("/api/reports/" + data.project_code));
     if (state.data !== data) return;
     renderFlow(data); renderAction(data); renderTitle();
     const next = $("action").querySelector("input, select, button");
@@ -421,23 +449,41 @@ function renderAction(data) {
   const step = caseStep(data), flow = data.workflow;
   let body;
   if (step === 2) {
-    const v = verification(data.report);
-    const approve = button("Approve report", () => act("approve"), true);
-    approve.disabled = true;
-    const checks = el("div", { className: "checks", onchange: () => {
-      approve.disabled = [...checks.querySelectorAll("input")].some(box => !box.checked); } },
-      ["I opened the sources and the explanation matches them",
-        "The list of missed promises is correct",
-        v.pct === 100 ? "Nothing important is missing" : "I checked the citations the AI could not verify"]
+    const v = verification(data.report), { unchecked, stale } = data.gate, rejected = flow.rejected;
+    const approve = button("Approve report", () => act("approve", { reviewer: reviewer(),
+      checks: ["cause", "promises", "issues", "actions"] }), true);
+    const ready = () => { approve.disabled = stale || unchecked > 0 || !reviewer() ||
+      [...checks.querySelectorAll("input")].some(box => !box.checked); };
+    const checks = el("div", { className: "checks", onchange: ready },
+      ["Cause and what went wrong (report sections 1 and 5) match the messages",
+        "Promises and deliveries (sections 3 and 4) are right",
+        "Open issues and their owners (section 6) are right",
+        v.pct === 100 ? "Next actions and open questions (section 7) are usable"
+          : "Next actions (section 7) are usable, and I checked the citations that failed"]
         .map(text => el("label", {}, el("input", { type: "checkbox" }), text)));
-    body = [el("h2", {}, "Next: check the AI report"), checks, approve,
-      el("p", { className: "muted" }, "Wrong or incomplete? Change the complaint, then investigate again.")];
+    const summary = el("textarea", { maxLength: 4000, value: data.report.root_cause.summary });
+    const reason = el("input", { maxLength: 2000, placeholder: "What is wrong?" });
+    const named = (action, extra) => reviewer() ? act(action, { reviewer: reviewer(), ...extra })
+      : showError("Type your name first.");
+    ready();
+    body = [el("h2", {}, "Next: check the AI report"),
+      rejected ? el("p", { className: "trust warn" }, `Rejected by ${rejected.by}: ${rejected.reason}`) : null,
+      stale ? draftLine(data) : null,
+      unchecked ? el("p", { className: "trust warn" }, `${unchecked} promise(s) in this report not checked yet. `,
+        link(`#/p/${data.project_code}/findings`, "Check them first")) : null,
+      link(`#/p/${data.project_code}/report`, "Read the full report"),
+      el("div", { className: "row" }, reviewerField(ready)), checks, approve,
+      el("details", {}, el("summary", {}, "Something is wrong"),
+        el("label", {}, "Correct the conclusion", summary),
+        button("Save correction", () => named("edit", { summary: summary.value })),
+        el("div", { className: "row" }, el("label", {}, "Or reject the report", reason),
+          button("Reject", () => named("reject", { reason: reason.value }))))];
   } else if (step === 3) {
     const lead = suggested(data.team)[0];
     const owner = el("select", {}, data.team.map(t => el("option", { value: t.name }, `${t.name} (${roles[t.role] || t.role})`)));
     if (lead) owner.value = lead.name;
     const noteInput = el("input", { maxLength: 2000, placeholder: "e.g. Reply to the client by end of day" });
-    body = [el("h2", {}, "Next: hand off to an owner"), el("div", { className: "row" },
+    body = [el("h2", {}, "Next: hand off to an owner"), data.gate.stale ? draftLine(data) : null, el("div", { className: "row" },
       el("label", {}, "Owner", owner), el("label", {}, "Note (optional)", noteInput),
       button("Assign", () => act("assign", { owner: owner.value, note: noteInput.value }), true))];
   } else if (data.status === "INVESTIGATING" || data.status === "OPEN") {
@@ -453,9 +499,9 @@ function renderAction(data) {
       el("div", { className: "row" }, button("Reopen", () => act("reopen")),
         data.status === "RESOLVED" ? button("Close case", () => act("close"), true) : null)];
   }
-  const done = { approve: "Report approved", assign: "Assigned", resolve: "Resolved", close: "Closed", reopen: "Reopened" };
+  const done = { reject: "Rejected", edit: "Conclusion corrected", approve: "Report approved", assign: "Assigned", resolve: "Resolved", close: "Closed", reopen: "Reopened" };
   $("action").replaceChildren(...[...body, flow.history && el("ul", { className: "history" }, flow.history.map(h =>
-    el("li", {}, `${done[h.action]}${h.owner ? " to " + h.owner : ""}, ${when(new Date(Date.parse(h.at) + 7 * 3600e3).toISOString())}`)))]
+    el("li", {}, `${done[h.action]}${h.owner ? " to " + h.owner : ""}${h.by ? " by " + h.by : ""}${h.reason ? ": " + h.reason : ""}, ${when(new Date(Date.parse(h.at) + 7 * 3600e3).toISOString())}`)))]
     .filter(Boolean));
   $("action").hidden = false;
 }
@@ -595,7 +641,9 @@ async function dashboardPage() {
 /* ---------- overview ---------- */
 const trustLine = d => {
   const v = verification(d.report);
-  return el("p", { className: "trust" + (v.pct === 100 ? "" : " warn") }, v.pct === 100
+  const edited = d.report.root_cause.edited_by;
+  return el("p", { className: "trust" + (v.pct === 100 ? "" : " warn") },
+    edited ? `Conclusion corrected by ${edited}; the citation check covers the AI text only. ` : "", v.pct === 100
     ? `✓ All ${v.mapped} source references and ${v.quotes} quotes match the stored messages.`
     : v.pct === null ? "This report cites no sources. Verify it by hand before using it."
     : `Only ${percent(v.pct)} of citations could be verified. Check the sources before using this.`);
@@ -614,7 +662,7 @@ function overviewPage() {
         tile("Unresolved issues", m.unresolved_issues ?? "—", m.unresolved_issues === null ? "not investigated yet" : null),
         tile("Unverified", m.unverified_commitments, "kept, no proof found")),
       el("div", { className: "two" },
-        panel("Situation and escalation reason", "ai", d ? [note(asOf(d)),
+        panel("Situation and escalation reason", "ai", d ? [note(asOf(d)), draftLine(d),
           el("p", {}, el("strong", {}, "Client complaint: "), d.complaint_text),
           el("p", { className: "cause" }, rich(d.report.root_cause.summary)), trustLine(d),
           d.report.root_cause.contributing_factors.length ? [el("h2", {}, "Contributing factors"),
@@ -708,6 +756,15 @@ function findingsPage() {
     const code = state.code, d = state.data;
     const [items, found] = await Promise.all(["commitments", "issues"].map(k => api(`/api/projects/${code}/${k}`)));
     const box = el("div");
+    const check = c => {
+      const status = el("select", { "aria-label": "Recorded status" },
+        ["PENDING", "KEPT", "DELAYED", "BROKEN", "CANCELLED"].map(s => el("option", { value: s }, words(s))));
+      status.value = c.stored_status;
+      const due = el("input", { type: "date", "aria-label": "Due date", value: (c.due_date || "").slice(0, 10) });
+      return el("div", {}, el("div", { className: "muted" }, c.checked_by ? `✓ Checked by ${c.checked_by}` : "AI, not checked"),
+        status, " ", due, " ", el("button", { onclick: () => reviewPromise(c.id, status.value, due.value) },
+          c.checked_by ? "Update" : "Confirm"));
+    };
     const draw = () => {
       const names = ["All", ...new Set(items.map(c => c.status))];
       if (!names.includes(state.cfilter)) state.cfilter = "All";
@@ -716,11 +773,11 @@ function findingsPage() {
           el("button", { "aria-pressed": name === state.cfilter, onclick: () => { state.cfilter = name; draw();
             box.querySelector("[aria-pressed=true]").focus(); } },
             `${name} ${name === "All" ? items.length : items.filter(c => c.status === name).length}`))),
-        rows.length ? table(["Promise", "Promised by", "Promised on", "Due", "Status", "Source", "Proof it was done"], rows.map(c =>
+        rows.length ? table(["Promise", "Promised by", "Promised on", "Due", "Status", "Source", "Proof it was done", "Check"], rows.map(c =>
           [c.description, c.promised_by || "Unknown", el("span", { className: "date" }, day(c.created_at)),
             el("span", { className: "date" }, day(c.due_date)), statusPill(c.status), viewButton(c.source_event_id),
             c.resolution_event_id ? viewButton(c.resolution_event_id)
-              : el("span", { className: "muted" }, c.stored_status === "KEPT" ? "No message found" : "—")]))
+              : el("span", { className: "muted" }, c.stored_status === "KEPT" ? "No message found" : "—"), check(c)]))
           : note("No commitments match."),
         note(`Judged as of today. A passed deadline shows as Overdue, never as Completed. Unverified means marked kept but no message proves it. ` +
           (d ? `The saved report judges overdue as of ${day(d.reference_date)}, so its list can differ.` : "")));
@@ -733,11 +790,27 @@ function findingsPage() {
           el("span", { className: "pill " + (i.status === "Open" ? "OVERDUE" : "") }, i.status),
           i.event_id ? viewButton(i.event_id) : "—", i.latest_event_id ? viewButton(i.latest_event_id) : "—"]))
       : note("The last report found no separate issues, or it predates issue tracking. Investigate again to refresh.");
-    return [panel("Commitments", "rec", box), panel("Issues", "ai", issueTable,
+    return [panel("Commitments", "rec", el("div", { className: "row" }, reviewerField()),
+        note("The AI set each status and due date when the messages were loaded. Open the source, then confirm or correct it. Cancelled also covers \"not a promise\"."),
+        box), panel("Issues", "ai", issueTable,
         found.investigated ? note("Written by the AI from cited messages. Owners appear only when a message names them.") : null),
       d ? el("div", { className: "two" }, panel("Contributing factors", "ai", bullets(d.report.root_cause.contributing_factors)),
         panel("Communication gaps", "ai", bullets(d.report.root_cause.communication_gaps))) : null];
   });
+}
+
+async function reviewPromise(id, status, due_date) {
+  if (!reviewer()) return showError("Type your name first.");
+  showError("");
+  try {
+    await api("/api/commitments/review", post({ id, status, due_date, reviewer: reviewer() }));
+    const data = state.data;
+    if (data) {  // the approval gate depends on these records
+      Object.assign(data, await api("/api/reports/" + data.project_code));
+      if (state.data === data) { renderFlow(data); renderAction(data); renderTitle(); }
+    }
+    findingsPage();
+  } catch (err) { showError(err.message); }
 }
 
 /* ---------- investigate & hand off (static panels live in the page) ---------- */
@@ -751,14 +824,17 @@ function reportPage() {
     const r = d.report, flow = d.workflow;
     const people = [...new Set(Object.values(d.events).filter(e => e.actor_name).map(e =>
       e.actor_role ? `${e.actor_name} (${roles[e.actor_role] || e.actor_role})` : e.actor_name))].sort();
-    const checked = flow.approved_at ? `Checked and approved by a person on ${day(flow.approved_at)}${flow.owner ? `; owner ${flow.owner}` : ""}.`
+    const checked = checkedReport(d)
+      ? `Checked and approved by ${flow.approved_by || "a person"} on ${day(flow.approved_at)}${flow.owner ? `; owner ${flow.owner}` : ""}.`
       : "Not yet checked by a person: treat the AI-written parts as unverified.";
     const old = note("This report predates this section. Investigate again to add it.");
     const issues = (r.issues || []).filter(i => i.status !== "Resolved");
     return [el("p", {}, el("strong", {}, "Complaint: "), d.complaint_text),
       note(`${asOf(d)} ${checked} Sections marked "From records" are read from stored data; "AI-written" sections cite messages and must be checked against them.`),
-      el("p", { className: "noprint" }, el("a", { href: `/api/reports/${d.project_code}/export`, download: "" }, "Download report (Markdown)"),
-        " · ", el("a", { href: "#", onclick: e => { e.preventDefault(); window.print(); } }, "Print / save as PDF")),
+      draftLine(d),
+      checkedReport(d) ? el("p", { className: "noprint" }, el("a", { href: `/api/reports/${d.project_code}/export`, download: "" }, "Download report (Markdown)"),
+        " · ", el("a", { href: "#", onclick: e => { e.preventDefault(); window.print(); } }, "Print / save as PDF"))
+        : el("p", { className: "noprint" }, link(`#/p/${d.project_code}/case`, "Check and approve it to download")),
       trustLine(d),
       panel("1. What happened", "ai", el("p", { className: "cause" }, rich(r.root_cause.summary)), track(r.causal_timeline)),
       panel("2. Who was involved", "rec", people.length ? el("p", {}, people.join(", ")) : note("None recorded.")),
@@ -799,7 +875,9 @@ function askPage() {
         a.evidence_citations && a.evidence_citations.length ? el("ul", { className: "plain" }, a.evidence_citations.map(c =>
           el("li", {}, badge(c.event_ref, a.alias_map), ` "${c.verbatim_quote}"`))) : null,
         Object.keys(a.alias_map).length ? null : el("p", { className: "warn" }, "No sources are cited. Do not rely on this answer."),
-        note(`${a.context_items} messages retrieved, ${a.model}. AI-written; answers are not saved.`))),
+        fellBack(a.failed).map(t => el("p", { className: "warn" }, t)),
+        note(`${a.context_items} messages retrieved. ` + (a.embed_model ? `Search: ${a.embed_model}, ${count(a.embed_tokens)} tokens. ` : "") +
+          (a.model ? `Answer: ${a.model}, ${tokens(a.input_tokens, a.output_tokens)}. ` : "") + "AI-written; answers are not saved."))),
       note("Answers use only retrieved messages and cite them. Click a reference to read the original.")];
   });
 }
@@ -822,11 +900,13 @@ async function settingsPage() {
   try {
     const c = await api("/api/settings");
     if (state.page !== "settings") return;
-    box.replaceChildren(table(["Setting", "Value"], [["Investigation model", c.investigator_model],
+    box.replaceChildren(table(["Setting", "Value"], [["Report model, tried in order", c.investigator_models.map((m, i) =>
+        el("div", {}, `${i + 1}. ${m.model} (${m.engine})${m.ready ? "" : " — not ready: no API key or server"}`))],
       ["Embedding model", `${c.embedding_model} (${c.embedding_dims} dims)`],
       ["Model server (Ollama)", c.ollama_reachable ? "Reachable" : "Not reachable: start Ollama"], ["Database", c.database],
       ["Model job running", c.model_job_running ? "Yes" : "No"]]),
-      note("Read-only. Change the model with the INVESTIGATOR_MODEL environment variable."));
+      note("Read-only. Groq and Gemini are cloud services: the retrieved messages are sent to them. Set the " +
+        "INVESTIGATOR_MODEL environment variable to qwen3:4b to keep every message on this computer."));
   } catch (err) { box.replaceChildren(el("p", { className: "error" }, err.message)); }
 }
 
@@ -855,7 +935,7 @@ async function run() {
   if (state.data?.workflow.approved_at &&
       !confirm("This starts a new report. The check and owner of the current one will not carry over. Continue?")) return;
   showError(""); setRunning(true); state.load++;
-  resetStages(); clearCase(); $("provenance").textContent = "Investigating on this computer. This can take a few minutes.";
+  resetStages(); clearCase(); $("provenance").textContent = "Investigating. Search runs on this computer; the report model may be a cloud service (see Settings).";
   $("how-summary").textContent = "Running now.";
   let current = 0, since = Date.now();
   const tick = () => stage(current, "running", `${Math.round((Date.now() - since) / 1000)}s`, "running");
@@ -879,10 +959,12 @@ async function run() {
         if (m.stage === "ingest") advance(`${m.total_events} messages`, "noise filter applied", secs(m.duration_s));
         if (m.stage === "retrieval") {
           stage(0, "done", `${m.total_events} → ${m.filtered_events} messages`, `${noise(m.total_events, m.filtered_events)} noise reduced`);
-          advance(secs(m.embedding_s + m.sql_s), `Embedding ${secs(m.embedding_s)} · SQL ${secs(m.sql_s)}`, hitText(m.hits));
+          advance(secs(m.embedding_s + m.sql_s), `Embedding ${secs(m.embedding_s)} · SQL ${secs(m.sql_s)}`, hitText(m.hits),
+            m.embed_model && `${m.embed_model}: ${count(m.embed_tokens)} tokens`);
           showEarly(m.ledger);
         }
-        if (m.stage === "synthesis") advance(secs(m.llm_s), m.token_savings_pct === null ? null : `~${percent(m.token_savings_pct)} token savings (est.)`);
+        if (m.stage === "synthesis") advance(secs(m.llm_s), m.token_savings_pct === null ? null : `~${percent(m.token_savings_pct)} token savings (est.)`,
+          m.model, m.model && tokens(m.input_tokens, m.output_tokens), ...fellBack(m.failed));
         if (m.stage === "guard") advance("checked", "references and quotes verified");
         if (m.stage === "done") finished = true;
       }
