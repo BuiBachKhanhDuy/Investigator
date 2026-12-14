@@ -1,17 +1,21 @@
-"""Embed non-noise events that have no embedding yet (qwen3-embedding:4b, 2560 dims). --all re-embeds every one."""
+"""Embed non-noise events (Cloudflare bge-m3, and gemini-embedding-2 as the standby). --all re-embeds every one.
+
+The two models' vectors cannot be compared, so each has its own column and one run uses one model for everything.
+"""
 from __future__ import annotations
 
 import sys
 from datetime import timezone
 
-import requests
+from db import ENV, connect
+from llm import ModelError, key, post, provider, with_retry, Failed
 
-from db import connect
-
-MODEL = "qwen3-embedding:4b"
-DIMS = 2560
+MODELS = {"@cf/baai/bge-m3": ("embedding", 1024),  # tried in this order: name -> (events column, dimensions)
+          "gemini-embedding-2": ("embedding_gemini", 1536)}
+PRIMARY = next(iter(MODELS))
 BATCH = 32
-OLLAMA_URL = "http://localhost:11434/api/embed"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
+CLOUDFLARE_URL = "https://api.cloudflare.com/client/v4/accounts/{}/ai/run/{}"
 
 
 def event_text(title, at, actor, role, channel, event_type, tags, summary, parent_summary, raw) -> str:
@@ -24,36 +28,46 @@ def event_text(title, at, actor, role, channel, event_type, tags, summary, paren
     return f"title: {title or 'none'} | text: {body}"
 
 
-def query(text: str) -> str:
-    return f"Instruct: Given an investigation query, retrieve relevant event logs and messages\nQuery: {text}"
-
-
-def ollama_post(url: str, payload: dict, timeout: float) -> dict:
-    """POST to the local Ollama server; the usual failures become errors that say what to do."""
-    try:
-        response = requests.post(url, json=payload, timeout=timeout)
-    except requests.ConnectionError as err:
-        raise RuntimeError(f"Cannot reach Ollama at {url}. Start it with `ollama serve`.") from err
-    except requests.Timeout as err:
-        raise RuntimeError(f"Ollama did not answer within {timeout}s ({url}, model {payload['model']}). "
-                           "Check `ollama ps`: a model running partly on CPU is very slow.") from err
-    if response.status_code == 404:
-        raise RuntimeError(f"Ollama has no model {payload['model']}. Run `ollama pull {payload['model']}`.")
+def cloudflare(model: str, texts: list[str], is_query: bool):
+    url = CLOUDFLARE_URL.format(ENV.get("CLOUDFLARE_ACCOUNT_ID", ""), model)
+    response = post(url, {"Authorization": f"Bearer {key('cloudflare')}"}, {"text": texts})
     if not response.ok:
-        raise RuntimeError(f"Ollama {response.status_code}: {response.text[:300]}")
-    return response.json()
+        raise Failed(response.status_code)
+    out = response.json()["result"]
+    return out["data"], (out.get("usage") or {}).get("prompt_tokens")
 
 
-def embed(texts: list[str], keep_alive: int | str = -1, cpu: bool = False,
-          usage: dict | None = None) -> list[list[float]]:
-    """usage, if given, receives the token count. cpu=True leaves the GPU to the chat model: an 8 GB card cannot hold both, and swapping costs 5-15 s."""
-    body = ollama_post(OLLAMA_URL, {"model": MODEL, "input": texts, "dimensions": DIMS, "keep_alive": keep_alive,
-                                    **({"options": {"num_gpu": 0}} if cpu else {})}, 300)
-    vectors = body["embeddings"]
+def gemini(model: str, texts: list[str], is_query: bool):
+    if is_query:  # gemini-embedding-2 takes its instruction in the text; documents already read "title: | text:"
+        texts = [f"task: search result | query: {t}" for t in texts]
+    body = {"requests": [{"model": f"models/{model}", "content": {"parts": [{"text": t}]},
+                          "outputDimensionality": MODELS[model][1]} for t in texts]}  # one request per text, or they merge
+    response = post(f"{GEMINI_URL}{model}:batchEmbedContents", {"x-goog-api-key": key("gemini")}, body)
+    if not response.ok:
+        raise Failed(response.status_code)
+    out = response.json()
+    return [e["values"] for e in out["embeddings"]], (out.get("usageMetadata") or {}).get("promptTokenCount")
+
+
+PROVIDERS = {"cloudflare": cloudflare, "gemini": gemini}
+
+
+def embed(texts: list[str], model: str = PRIMARY, query: bool = False, usage: dict | None = None,
+          patient: bool = False) -> list[list[float]]:
+    """usage, if given, receives the token count (None when the API does not say). patient: bulk loading, which
+    would rather wait out a per-minute limit than switch model."""
+    vectors, tokens = [], 0
+    for start in range(0, len(texts), BATCH):
+        batch = texts[start:start + BATCH]
+        got, used = with_retry(model, lambda: PROVIDERS[provider(model)](model, batch, query),
+                               **({"attempts": 6, "max_wait": 90} if patient else {}))
+        dims = MODELS[model][1]
+        if len(got) != len(batch) or any(len(v) != dims for v in got):
+            raise ModelError(f"sent {len(batch)} texts, did not get {len(batch)} vectors of {dims} numbers")
+        vectors += got
+        tokens = None if used is None or tokens is None else tokens + used
     if usage is not None:
-        usage["tokens"] = body.get("prompt_eval_count")
-    assert len(vectors) == len(texts), f"sent {len(texts)} texts, got {len(vectors)} vectors"
-    assert all(len(v) == DIMS for v in vectors), f"expected {DIMS} dims, got {len(vectors[0])}"
+        usage["tokens"] = tokens
     return vectors
 
 
@@ -70,22 +84,52 @@ SELECT_FOR_EMBEDDING = (  # id, then event_text()'s arguments; append a WHERE cl
 )
 
 
+def migrate(conn) -> None:
+    """Databases made for the local 2560-dim model. Its vectors are dropped; embed.py rebuilds them."""
+    kind, = conn.execute("SELECT format_type(atttypid, atttypmod) FROM pg_attribute "
+                         "WHERE attrelid = 'events'::regclass AND attname = 'embedding'").fetchone()
+    if kind != f"vector({MODELS[PRIMARY][1]})":
+        conn.execute(f"ALTER TABLE events ALTER COLUMN embedding TYPE vector({MODELS[PRIMARY][1]}) USING NULL")
+    conn.execute("ALTER TABLE events ADD COLUMN IF NOT EXISTS embedding_gemini vector(1536)")
+
+
+def warm_vocabulary(conn, model: str) -> None:
+    """Embed each project's topic tags now, so an investigation only has to embed the complaint."""
+    from investigator import cached_vocabulary, tag_vocabulary  # here: investigator imports this module
+    for project_id, code in conn.execute("SELECT id, project_code FROM projects ORDER BY 2").fetchall():
+        try:
+            cached_vocabulary(code, tag_vocabulary(conn, project_id, "infinity"), model, patient=True)
+        except ModelError as err:
+            print(f"{model}: tags of {code} not cached, {err}")
+
+
 def main() -> None:
-    sql = SELECT_FOR_EMBEDDING + "WHERE NOT e.is_noise AND e.embedding IS NULL ORDER BY e.occurred_at"
+    failed = []
     with connect() as conn:
+        migrate(conn)
         if "--all" in sys.argv:
-            conn.execute("UPDATE events SET embedding = NULL WHERE embedding IS NOT NULL")
-        rows = conn.execute(sql).fetchall()
-        for start in range(0, len(rows), BATCH):
-            batch = rows[start:start + BATCH]
-            vectors = embed([event_text(*row[1:]) for row in batch])
-            conn.cursor().executemany(
-                "UPDATE events SET embedding = %s::vector WHERE id = %s",
-                [(to_pg(v), row[0]) for v, row in zip(vectors, batch)],
-            )
-            conn.commit()
-            print(f"embedded {start + len(batch)}/{len(rows)}")
-    print("done" if rows else "nothing to embed")
+            conn.execute("UPDATE events SET " + ", ".join(f"{column} = NULL" for column, _ in MODELS.values()))
+        conn.commit()
+        for model, (column, _) in MODELS.items():
+            rows = conn.execute(SELECT_FOR_EMBEDDING + f"WHERE NOT e.is_noise AND e.{column} IS NULL "
+                                "ORDER BY e.occurred_at").fetchall()
+            try:
+                for start in range(0, len(rows), BATCH):
+                    batch = rows[start:start + BATCH]
+                    vectors = embed([event_text(*row[1:]) for row in batch], model, patient=True)
+                    conn.cursor().executemany(f"UPDATE events SET {column} = %s::vector WHERE id = %s",
+                                              [(to_pg(v), row[0]) for v, row in zip(vectors, batch)])
+                    conn.commit()
+                    print(f"{model}: embedded {start + len(batch)}/{len(rows)}")
+            except ModelError as err:
+                failed.append(model)
+                print(f"{model}: stopped, {err}. Run again later for the rest.")
+            if not rows:
+                print(f"{model}: nothing to embed")
+            if model not in failed:
+                warm_vocabulary(conn, model)
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

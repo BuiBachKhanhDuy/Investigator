@@ -900,13 +900,12 @@ async function settingsPage() {
   try {
     const c = await api("/api/settings");
     if (state.page !== "settings") return;
-    box.replaceChildren(table(["Setting", "Value"], [["Report model, tried in order", c.investigator_models.map((m, i) =>
-        el("div", {}, `${i + 1}. ${m.model} (${m.engine})${m.ready ? "" : " — not ready: no API key or server"}`))],
-      ["Embedding model", `${c.embedding_model} (${c.embedding_dims} dims)`],
-      ["Model server (Ollama)", c.ollama_reachable ? "Reachable" : "Not reachable: start Ollama"], ["Database", c.database],
+    const listed = models => models.map((m, i) =>
+      el("div", {}, `${i + 1}. ${m.model} (${m.engine})${m.ready ? "" : " — not ready: no API key"}`));
+    box.replaceChildren(table(["Setting", "Value"], [["Report model, tried in order", listed(c.investigator_models)],
+      ["Embedding model, tried in order", listed(c.embedding_models)], ["Database", c.database],
       ["Model job running", c.model_job_running ? "Yes" : "No"]]),
-      note("Read-only. Groq and Gemini are cloud services: the retrieved messages are sent to them. Set the " +
-        "INVESTIGATOR_MODEL environment variable to qwen3:4b to keep every message on this computer."));
+      note("Read-only. All models are cloud services: the retrieved messages are sent to them."));
   } catch (err) { box.replaceChildren(el("p", { className: "error" }, err.message)); }
 }
 

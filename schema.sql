@@ -4,7 +4,7 @@
 --   createdb investigator
 --   psql -v ON_ERROR_STOP=1 -1 -d investigator -f schema.sql
 --   python seed_v2.py          projects, actors, handles and the gold events (put the DB_* values in .env first)
---   python ingest.py --reset   replace the gold events with blind-ingested ones (EXTRACTOR_MODEL=qwen3:4b for local)
+--   python ingest.py --reset   replace the gold events with blind-ingested ones 
 --   python embed.py --all
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
@@ -62,7 +62,8 @@ CREATE TABLE events (
     summary           TEXT NOT NULL,
     raw_content       TEXT NOT NULL,
     raw_payload       JSONB NOT NULL DEFAULT '{}',
-    embedding         VECTOR(2560),
+    embedding         VECTOR(1024), -- @cf/baai/bge-m3
+    embedding_gemini  VECTOR(1536), -- gemini-embedding-2, the standby; never compare across the two
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT uq_events_source_external_id UNIQUE (project_id, source_channel, external_event_id)
@@ -113,7 +114,4 @@ CREATE INDEX idx_events_thread ON events (thread_ref);
 CREATE INDEX idx_events_tags ON events USING GIN (tags);
 CREATE INDEX idx_commitments_status_due ON commitments (project_id, status, due_date);
 
--- No vector index, on purpose: search is an exact cosine scan of one project's events. pgvector indexes `vector` only
--- up to 2,000 dimensions; the design's option past ~50k events is this (the query must then order by the same cast):
--- CREATE INDEX idx_events_embedding_clean_halfvec ON events
---     USING hnsw ((embedding::halfvec(2560)) halfvec_cosine_ops) WHERE is_noise = FALSE;
+-- No vector index, on purpose: search is an exact cosine scan of one project's events.

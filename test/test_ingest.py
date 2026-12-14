@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import ingest  # noqa: E402
 from db import DATA, connect  # noqa: E402
-from embed import DIMS, to_pg  # noqa: E402
+from embed import MODELS, PRIMARY, to_pg  # noqa: E402
 from ingest import (ExtractedEvent, ProjectPass2Result, due_date, event_key, guard, parse_ts,  # noqa: E402
                     prepare, strip_quotes)
 
@@ -83,29 +83,30 @@ def test_incomplete_answer_is_never_cached():
     def reply(*refs):
         text = json.dumps([{"ref": r, "event_type": "CHATTER", "is_noise": True, "tags": [], "summary": "s",
                             "confidence_score": 1} for r in refs])
-        response = type("R", (), {"raise_for_status": lambda self: None,
-                                  "json": lambda self: {"message": {"content": text}}})()
-        return lambda *a, **k: response
+        answer = type("R", (), {"text": text})()
+        models = type("M", (), {"generate_content": lambda self, **request: answer})()
+        return lambda **options: type("C", (), {"models": models})()
 
-    saved = ingest.ROOT, ingest.MODEL, ingest.requests.post
+    from google import genai
+    saved = ingest.ROOT, ingest.MODEL, genai.Client
     with tempfile.TemporaryDirectory() as tmp:
-        ingest.ROOT, ingest.MODEL = Path(tmp), "fake-local-model"
+        ingest.ROOT, ingest.MODEL = Path(tmp), "gemini-fake"
         call = lambda: ingest.call_model("system", "user", list[ExtractedEvent], {"E001", "E002"})  # noqa: E731
         files = lambda: list(Path(tmp).glob(".extract_cache/*.json"))  # noqa: E731
         try:
-            ingest.requests.post = reply("E001")
+            genai.Client = reply("E001")
             try:
                 call()
                 raise AssertionError("incomplete answer accepted")
             except SystemExit:
                 pass
             assert not files(), "incomplete answer was cached"
-            ingest.requests.post = reply("E001", "E002")
+            genai.Client = reply("E001", "E002")
             assert len(call()) == 2 and len(files()) == 1
             files()[0].write_text("[]", encoding="utf-8")  # a bad file from an older run is asked again
             assert len(call()) == 2
         finally:
-            ingest.ROOT, ingest.MODEL, ingest.requests.post = saved
+            ingest.ROOT, ingest.MODEL, genai.Client = saved
 
 
 def test_reset_with_limit_is_refused():
@@ -160,7 +161,7 @@ def test_second_ingest_changes_nothing():
         # only 2 -> 1 was chosen by both passes; 3 -> 2 is Pass 2 alone and 4 is noise
         assert [r[3] for r in snapshot()] == [False, True, False, False], snapshot()
         conn.execute("UPDATE events SET embedding = %s::vector WHERE project_id = %s AND NOT is_noise",
-                     (to_pg([0.1] * DIMS), project_id))
+                     (to_pg([0.1] * MODELS[PRIMARY][1]), project_id))
         before = snapshot()
         ingest_once(events)
         assert snapshot() == before, (before, snapshot())

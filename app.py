@@ -1,7 +1,7 @@
 """Live-demo web UI (Step 7): stored reports, live investigations with stage progress, evidence drawer.
 
 python app.py [--port 8000]   # then open http://127.0.0.1:8000
-Stdlib HTTP only, served to this computer only. Writer models: llm.py (cloud first); embeddings: local Ollama.
+Stdlib HTTP only, served to this computer only. Writer models: llm.py; embeddings: embed.py.
 """
 from __future__ import annotations
 
@@ -13,8 +13,6 @@ import uuid
 from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
-
-import requests
 
 import embed as embedder
 from db import DATA, ENV, ROOT, connect
@@ -356,15 +354,11 @@ def sources(conn, code: str) -> list[dict]:
 
 def settings() -> dict:
     """Read-only: what the app runs on. No secrets: the database password never leaves .env."""
-    try:
-        up = requests.get(embedder.OLLAMA_URL.replace("/api/embed", "/api/tags"), timeout=2).ok
-    except requests.RequestException:
-        up = False
-    chain = [{"model": m, "engine": provider(m), "ready": bool(ENV.get(KEYS[provider(m)])) if provider(m) in KEYS else up}
-             for m in CHAIN]
-    return {"investigator_models": chain, "embedding_model": embedder.MODEL,
-            "embedding_dims": embedder.DIMS, "ollama_reachable": up, "database": f"{ENV['DB_NAME']} on {ENV['DB_HOST']}",
-            "model_job_running": BUSY.locked()}
+    ready = lambda model: bool(ENV.get(KEYS[provider(model)])) and (
+        provider(model) != "cloudflare" or bool(ENV.get("CLOUDFLARE_ACCOUNT_ID")))
+    listed = lambda models: [{"model": m, "engine": provider(m), "ready": ready(m)} for m in models]
+    return {"investigator_models": listed(CHAIN), "embedding_models": listed(embedder.MODELS),
+            "database": f"{ENV['DB_NAME']} on {ENV['DB_HOST']}", "model_job_running": BUSY.locked()}
 
 
 def timeline(conn, code: str, query: dict) -> dict:

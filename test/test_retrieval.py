@@ -11,10 +11,12 @@ from psycopg import RawCursor  # noqa: E402
 import app  # noqa: E402
 import investigator  # noqa: E402
 from db import ROOT, connect  # noqa: E402
-from embed import DIMS, to_pg  # noqa: E402
+from embed import MODELS, PRIMARY, to_pg  # noqa: E402
+from llm import ModelError  # noqa: E402
 
 CUTOFF = "2030-01-10T23:59:59Z"
 LATE = "2030-03-01T23:59:59Z"
+DIMS = MODELS[PRIMARY][1]
 VECTOR = to_pg([0.1] * DIMS)
 
 
@@ -109,8 +111,8 @@ def test_stats_respect_reference_date():
         return investigator.Report(root_cause=empty, causal_timeline=[], evidence_citations=[], issues=[],
                                    next_actions=[], missing_information=[]), {}
 
-    fakes = {"embed": lambda texts, **options: [[0.1] * DIMS], "call_llm": llm,
-             "cached_vocabulary": lambda code, tags: seen.update(vocabulary=tags) or {},
+    fakes = {"embed": lambda texts, model, **options: [[0.1] * MODELS[model][1]], "call_llm": llm,
+             "cached_vocabulary": lambda code, tags, model: seen.update(vocabulary=tags) or {},
              "answer_question": lambda rows, question, day: {}}
     real = {name: getattr(investigator, name) for name in fakes}
     try:
@@ -136,6 +138,37 @@ def test_stats_respect_reference_date():
     finally:
         for name, value in real.items():
             setattr(investigator, name, value)
+        conn.rollback()
+        conn.close()
+
+
+def test_standby_embedding_model_takes_over_whole():
+    """The second model is used only when the first cannot be, and only on its own column."""
+    conn = connect()
+    standby = list(MODELS)[1]
+
+    def fake(texts, model, **options):
+        if model == PRIMARY:
+            raise ModelError("HTTP 503")
+        return [[0.1] * MODELS[model][1]]
+
+    real = investigator.embed, investigator.cached_vocabulary
+    investigator.embed, investigator.cached_vocabulary = fake, lambda code, tags, model: {}
+    try:
+        project, _ = seed(conn)
+        try:
+            investigator.retrieve(conn, "P", project, "q", LATE, [])
+        except RuntimeError as err:
+            assert "not embedded yet" in str(err) and "HTTP 503" in str(err)
+        else:
+            raise AssertionError("a model without vectors for every message must not be searched")
+        conn.execute("UPDATE events SET embedding_gemini = %s::vector WHERE project_id = %s",
+                     (to_pg([0.1] * MODELS[standby][1]), project))
+        rows, search = investigator.retrieve(conn, "P", project, "q", LATE, [])
+        assert search["model"] == standby and search["failed"] == [{"model": PRIMARY, "error": "HTTP 503"}]
+        assert any(r["finding_type"] == "EVIDENCE_MATCH" for r in rows)
+    finally:
+        investigator.embed, investigator.cached_vocabulary = real
         conn.rollback()
         conn.close()
 

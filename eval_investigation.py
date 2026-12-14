@@ -24,7 +24,8 @@ import eval_ingestion
 import ingest
 import investigator as inv
 from db import DATA, ROOT, connect
-from embed import MODEL as TOKENIZER_MODEL, OLLAMA_URL as EMBED_URL, ollama_post
+from embed import GEMINI_URL
+from llm import key, post, with_retry
 
 RUNS = ROOT / "eval_runs.json"
 JUDGE_MODEL = os.environ.get("JUDGE_MODEL", "gemini-3.8-flash")
@@ -130,9 +131,11 @@ def checks_for(case: dict, raw_by_fixture: dict[str, str]) -> list[dict]:
 
 
 def count_tokens(text: str) -> int:
-    """Exact Qwen3 token count: the local embedding model shares the chat model's tokenizer and reports it."""
-    return ollama_post(EMBED_URL, {"model": TOKENIZER_MODEL, "input": text, "truncate": False,
-                                   "options": {"num_ctx": 24576}}, 300)["prompt_eval_count"]
+    """Gemini's token count of the evidence (free call); the other writers' tokenizers differ a little."""
+    model = "gemini-3.5-flash-lite"
+    response = with_retry(model, lambda: post(f"{GEMINI_URL}{model}:countTokens", {"x-goog-api-key": key("gemini")},
+                                              {"contents": [{"parts": [{"text": text}]}]}), attempts=6, max_wait=90)
+    return response.json()["totalTokens"]
 
 
 def shown_report(run: dict, fixtures: dict[str, str]) -> dict:
@@ -264,7 +267,6 @@ def score(run: dict, case: dict, fixtures: dict[str, str]) -> dict:
     return {
         **citation_scores(report, ids, set(fixtures)),
         "query": f"{run['project_code']} {run['label']}",
-        "load_s": report["meta"]["llm"]["load_s"],
         "guard": report["meta"].get("guard"), "steps": len(report["causal_timeline"]),
         "unmapped": len(report["unmapped_refs"]), "unverified": len(report["unverified_quotes"]),
         "retrieval_s": latency["embedding_s"] + latency["sql_s"], "llm_s": latency["llm_s"], "total_s": latency["total_s"],
@@ -315,7 +317,7 @@ def print_report(runs: list[dict], truth: dict, fixtures: dict[str, str]) -> Non
     print("|---|---|---|---|---|---|---|---|---|---|")
     for s in scores:
         v = s["verdicts"]
-        print(f"| {s['query']} | {s['retrieval_s']:.1f} / {s['llm_s']:.1f} ({s['load_s']:.1f}) / {s['total_s']:.1f} | "
+        print(f"| {s['query']} | {s['retrieval_s']:.1f} / {s['llm_s']:.1f} / {s['total_s']:.1f} | "
               f"{s['noise_reduction']:.1f} | {s['token_savings']:.1f} | {pct(s['accurate'], s['refs']):.1f} | "
               f"{len(s['key_cited'])}/{s['key']} ({len(s['key_causal'])}) | "
               f"{count(v, 'F', 'YES')}/{count(v, 'F', 'PARTIAL')}/{count(v, 'F', 'NO')}/{count(v, 'F', 'UNPROVEN')} | "
@@ -364,7 +366,7 @@ def print_report(runs: list[dict], truth: dict, fixtures: dict[str, str]) -> Non
                   f"{sum(c['dropped_steps'] for c in changes)}/{sum(c['duplicate_steps'] for c in changes)}/"
                   f"{sum(c['capped_steps'] for c in changes)}")
         times = sorted(s["total_s"] for s in group)
-        print(f"  latency           retrieval {mean('retrieval_s'):.1f}s + LLM {mean('llm_s'):.1f}s (model load {mean('load_s'):.1f}s) = "
+        print(f"  latency           retrieval {mean('retrieval_s'):.1f}s + LLM {mean('llm_s'):.1f}s = "
               f"{mean('total_s'):.1f}s mean (min {times[0]:.1f}, max {times[-1]:.1f}; under 10s: "
               f"{sum(t < 10 for t in times)}/{len(times)})")
 

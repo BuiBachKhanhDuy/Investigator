@@ -54,7 +54,10 @@ def main():
                 # drop a stale embedding when the embedded text changes
                 keep=", embedding = CASE WHEN (events.summary, events.raw_content, events.tags, events.parent_event_id) "
                      "IS NOT DISTINCT FROM (EXCLUDED.summary, EXCLUDED.raw_content, EXCLUDED.tags, "
-                     "EXCLUDED.parent_event_id) THEN events.embedding END")
+                     "EXCLUDED.parent_event_id) THEN events.embedding END, "
+                     "embedding_gemini = CASE WHEN (events.summary, events.raw_content, events.tags, events.parent_event_id) "
+                     "IS NOT DISTINCT FROM (EXCLUDED.summary, EXCLUDED.raw_content, EXCLUDED.tags, "
+                     "EXCLUDED.parent_event_id) THEN events.embedding_gemini END")
         for c in commitments:
             res = c["resolution_fixture_id"]
             upsert(cur, "commitments", {

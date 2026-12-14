@@ -1,7 +1,7 @@
 """Investigator Agent (Step 4): complaint -> filtered context -> cited four-section report in `escalations`.
 
 python investigator.py [--project INV-001]   # runs the primary complaint_text of queries/escalations.json
-Reads no seed events or evaluation labels. Writer models: llm.py (env INVESTIGATOR_MODEL). Embeddings are local.
+Reads no seed events or evaluation labels. Writer models: llm.py (env INVESTIGATOR_MODEL). Embeddings: embed.py.
 """
 from __future__ import annotations
 
@@ -20,13 +20,12 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
 from db import DATA, ROOT, connect
-from embed import DIMS, MODEL as EMBED_MODEL, embed, query, to_pg
-from llm import chat
+from embed import MODELS as EMBED_MODELS, PRIMARY, embed, to_pg
+from llm import ModelError, chat, provider
 from run_investigation import embed_vocabulary, extract_tags
 
 MAX_TIMELINE = 12
 MAX_ISSUES = 8
-KEEP_LOADED = "30m"  # the CPU query embedder stays in RAM between requests
 VOCAB_CACHE = ROOT / ".vocab_cache"
 
 
@@ -177,14 +176,15 @@ def format_context(rows: list[dict], reference_date: str) -> tuple[str, dict[str
     return "\n\n".join(blocks), ids, raws
 
 
-def cached_vocabulary(project_code: str, vocabulary: list[str]) -> dict[str, list[float]]:
+def cached_vocabulary(project_code: str, vocabulary: list[str], model: str = PRIMARY,
+                      patient: bool = False) -> dict[str, list[float]]:
     """embed_vocabulary, kept on disk per project; any change of the tag list or embedding model is a new key."""
     tags = sorted(vocabulary)
-    key = hashlib.sha256(json.dumps([EMBED_MODEL, DIMS, project_code, tags]).encode()).hexdigest()
+    key = hashlib.sha256(json.dumps([model, EMBED_MODELS[model][1], project_code, tags]).encode()).hexdigest()
     path = VOCAB_CACHE / f"{key}.json"
     if path.exists():
         return json.loads(path.read_text(encoding="utf-8"))
-    vectors = embed_vocabulary(tags)
+    vectors = embed_vocabulary(tags, model, patient)
     VOCAB_CACHE.mkdir(exist_ok=True)
     partial = path.with_suffix(".tmp")
     partial.write_text(json.dumps(vectors), encoding="utf-8")
@@ -399,17 +399,51 @@ def tag_vocabulary(conn, project_id, reference_at: str) -> list[str]:
         "ORDER BY 1", (project_id, reference_at))]
 
 
+def retrieve(conn, project_code: str, project_id, text: str, reference_at: str, vocabulary: list[str]):
+    """The evidence rows for one text, searched with the first embedding model that has every message embedded and
+    answers. Returns the rows and what was used."""
+    started, failed, usage = time.perf_counter(), [], {}
+    for model, (column, _) in EMBED_MODELS.items():
+        missing, = conn.execute(f"SELECT count(*) FROM events WHERE project_id = %s AND NOT is_noise "
+                                f"AND occurred_at <= %s AND {column} IS NULL", (project_id, reference_at)).fetchone()
+        if missing:
+            failed.append({"model": model, "error": f"{missing} messages not embedded yet; run python embed.py"})
+            continue
+        try:
+            vectors = cached_vocabulary(project_code, vocabulary, model)  # tags are embedded once per tag list
+            vector = embed([text], model, query=True, usage=usage)[0]
+            break
+        except ModelError as err:
+            failed.append({"model": model, "error": str(err)})
+    else:
+        raise RuntimeError("no embedding model is usable: " + "; ".join(f"{f['model']}: {f['error']}" for f in failed))
+    tags = extract_tags(text, vector, vectors)
+    embedded = time.perf_counter()
+
+    sql = (ROOT / "investigate_cte.sql").read_text(encoding="utf-8")
+    cursor = RawCursor(conn)
+    cursor.execute(sql.replace("e.embedding,", f"e.{column} AS embedding,"),
+                   [project_id, to_pg(vector), tags, reference_at])
+    names = [c.name for c in cursor.description]
+    rows = [dict(zip(names, row)) for row in cursor.fetchall()]
+    tracked = [r["event_id"] for r in rows if r["source_channel"] == "COMMITMENT_TRACKER"]
+    promised = dict(conn.execute("SELECT id, occurred_at FROM events WHERE id = ANY(%s)", (tracked,)).fetchall())
+    for r in rows:
+        r["promised_at"] = promised.get(r["event_id"])
+    return rows, {"model": model, "tokens": usage.get("tokens"), "failed": failed, "tags": tags,
+                  "embedding_s": embedded - started, "sql_s": time.perf_counter() - embedded}
+
+
 def call_llm(system: str, user: str) -> tuple[Report, dict]:
     body = chat(system, user, Report)
     seconds = lambda key: round(body.get(key, 0) / 1e9, 2)
-    stats = {"load_s": seconds("load_duration"), "prompt_s": seconds("prompt_eval_duration"),
-             "write_s": seconds("eval_duration"), "prompt_tokens": body.get("prompt_eval_count"),
+    stats = {"write_s": seconds("eval_duration"), "prompt_tokens": body.get("prompt_eval_count"),
              "output_tokens": body.get("eval_count"), "model": body.get("model"), "provider": body.get("provider"),
              "failed": body.get("failed", []), "quota_left": body.get("quota_left")}
     return Report.model_validate_json(body["message"]["content"]), stats
 
 
-ENGINES = {"groq": "Groq (cloud)", "gemini": "Gemini API (cloud)", "ollama": "Ollama (this computer)"}
+ENGINES = {"groq": "Groq", "gemini": "Gemini API", "cloudflare": "Cloudflare Workers AI"}
 
 
 def step(name: str, engine: str, seconds: float, model: str | None = None, input_tokens: int | None = 0,
@@ -435,28 +469,15 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     vocabulary = tag_vocabulary(conn, project, reference_at)
     counted = time.perf_counter()
     progress("ingest", total_events=total, duration_s=round(counted - start, 2))
-    vocab_vecs = cached_vocabulary(project_code, vocabulary)  # tags are embedded once per tag list, not per run
-    embed_usage: dict = {}
-    vector = embed([query(complaint_text)], keep_alive=KEEP_LOADED, cpu=True, usage=embed_usage)[0]
-    tags = extract_tags(complaint_text, vector, vocab_vecs)
-    embedded = time.perf_counter()
-
-    cursor = RawCursor(conn)
-    cursor.execute((ROOT / "investigate_cte.sql").read_text(encoding="utf-8"),
-                   [project, to_pg(vector), tags, reference_at])
-    names = [column.name for column in cursor.description]
-    rows = [dict(zip(names, row)) for row in cursor.fetchall()]
-    tracked = [r["event_id"] for r in rows if r["source_channel"] == "COMMITMENT_TRACKER"]
-    promised = dict(conn.execute("SELECT id, occurred_at FROM events WHERE id = ANY(%s)", (tracked,)).fetchall())
-    for r in rows:
-        r["promised_at"] = promised.get(r["event_id"])
+    rows, search = retrieve(conn, project_code, project, complaint_text, reference_at, vocabulary)
+    tags = search["tags"]
     retrieved = time.perf_counter()
     hits = Counter(r["finding_type"] for r in rows)
     # filtered_events_count = distinct events sent to the LLM; one event can appear as several [Ek] rows
     filtered = len({r["event_id"] for r in rows})
-    progress("retrieval", embedding_s=round(embedded - counted, 2), sql_s=round(retrieved - embedded, 2),
-             hits=hits, total_events=total, filtered_events=filtered, embed_model=EMBED_MODEL,
-             embed_tokens=embed_usage.get("tokens"),
+    progress("retrieval", embedding_s=round(search["embedding_s"], 2), sql_s=round(search["sql_s"], 2),
+             hits=hits, total_events=total, filtered_events=filtered, embed_model=search["model"],
+             embed_tokens=search["tokens"], failed=search["failed"],
              ledger=build_ledger(rows, reference_date))  # records, not model text: safe to show before the report
 
     context, ids, raws = format_context(rows, reference_date)
@@ -473,7 +494,7 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
         answer, stats = call_llm(SYSTEM_PROMPT, user)
         draft = answer.model_dump()
     else:  # nothing to reason about: asking a model would only invite invention
-        stats = {"load_s": 0, "prompt_tokens": 0, "output_tokens": 0}
+        stats = {"prompt_tokens": 0, "output_tokens": 0}
         draft = {"root_cause": {"summary": "No evidence was retrieved for this project, so the complaint can be "
                                            "neither confirmed nor refuted.", "contributing_factors": [],
                                 "communication_gaps": [], "citations": []},
@@ -501,7 +522,7 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
                            f"events outside the context {sorted(stray)}")
     guarded = time.perf_counter()
     progress("guard", guard_s=round(guarded - answered, 2))
-    latency = {"filter_s": counted - start, "embedding_s": embedded - counted, "sql_s": retrieved - embedded,
+    latency = {"filter_s": counted - start, "embedding_s": search["embedding_s"], "sql_s": search["sql_s"],
                "llm_s": answered - retrieved, "guard_s": guarded - answered, "total_s": guarded - start}
     extractors = ", ".join(str(r[0]) for r in conn.execute(
         "SELECT DISTINCT raw_payload->'extraction_meta'->>'extractor_model' FROM events WHERE project_id = %s "
@@ -510,7 +531,8 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     steps = [
         step("Read and label messages (when loaded)", "Model, at load time", None, extractors or None, None, None),
         step("Filter out noise", "SQL", latency["filter_s"]),
-        step("Embed the complaint", ENGINES["ollama"], latency["embedding_s"], EMBED_MODEL, embed_usage.get("tokens")),
+        step("Embed the complaint", ENGINES[provider(search["model"])], latency["embedding_s"], search["model"],
+             search["tokens"], failed=search["failed"]),
         step("Find the evidence", "SQL + pgvector", latency["sql_s"]),
         step("Write the report", ENGINES.get(stats.get("provider"), "No model: nothing retrieved"), latency["llm_s"],
              writer, stats.get("prompt_tokens"), stats.get("output_tokens"), failed=stats.get("failed", []),
@@ -575,20 +597,12 @@ def ask(conn, project_code: str, question: str) -> dict:
     if not found:
         raise ValueError(f"unknown project {project_code}")
     reference_date, reference_at = reference_time(None)
-    vocabulary = tag_vocabulary(conn, found[0], reference_at)
-    embed_usage: dict = {}
-    vector = embed([query(question)], keep_alive=KEEP_LOADED, cpu=True, usage=embed_usage)[0]
-    tags = extract_tags(question, vector, cached_vocabulary(project_code, vocabulary))
-    cursor = RawCursor(conn)
-    cursor.execute((ROOT / "investigate_cte.sql").read_text(encoding="utf-8"), [found[0], to_pg(vector), tags, reference_at])
-    names = [column.name for column in cursor.description]
-    rows = [dict(zip(names, row)) for row in cursor.fetchall()]
-    tracked = [r["event_id"] for r in rows if r["source_channel"] == "COMMITMENT_TRACKER"]
-    promised = dict(conn.execute("SELECT id, occurred_at FROM events WHERE id = ANY(%s)", (tracked,)).fetchall())
-    for r in rows:
-        r["promised_at"] = promised.get(r["event_id"])
-    return {**answer_question(rows, question, reference_date), "question": question, "context_items": len(rows),
-            "embed_model": EMBED_MODEL, "embed_tokens": embed_usage.get("tokens")}
+    rows, search = retrieve(conn, project_code, found[0], question, reference_at,
+                            tag_vocabulary(conn, found[0], reference_at))
+    answer = answer_question(rows, question, reference_date)
+    answer["failed"] = search["failed"] + answer.get("failed", [])
+    return {**answer, "question": question, "context_items": len(rows),
+            "embed_model": search["model"], "embed_tokens": search["tokens"]}
 
 
 def main() -> None:

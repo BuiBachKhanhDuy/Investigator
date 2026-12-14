@@ -10,8 +10,6 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import embed as embedder  # noqa: E402
-import llm  # noqa: E402
 import investigator  # noqa: E402
 from investigator import (Report, build_ledger, format_context, guard_report, reference_time,  # noqa: E402
                           resolve_aliases, unverified_quotes)
@@ -190,28 +188,6 @@ def test_complaint_written_later_is_withheld():
     assert summary.endswith("The job failed [E1].")
 
 
-def test_query_embedding_can_stay_off_the_gpu():
-    sent, real = [], embedder.ollama_post
-    embedder.ollama_post = lambda url, payload, timeout: sent.append(payload) or {"embeddings": [[0.0] * embedder.DIMS]}
-    try:
-        embedder.embed(["question"], keep_alive="30m", cpu=True)
-        embedder.embed(["document"])
-    finally:
-        embedder.ollama_post = real
-    assert sent[0]["options"] == {"num_gpu": 0} and sent[0]["keep_alive"] == "30m"
-    assert "options" not in sent[1], "bulk embedding stays on the GPU"
-
-
-def test_writer_is_unloaded_after_each_answer():
-    sent, real = [], llm.ollama_post
-    llm.ollama_post = lambda url, payload, timeout: sent.append(payload) or {"done_reason": "stop"}
-    try:
-        llm.ollama("m", "system", "user", Report)
-    finally:
-        llm.ollama_post = real
-    assert sent[0]["keep_alive"] == 0, "a writer left loaded words the same prompt differently"
-
-
 def test_reference_time():
     assert reference_time("2030-02-01") == ("2030-02-01", "2030-02-01T23:59:59Z")
     assert reference_time("2030-02-01T08:30:00Z") == ("2030-02-01", "2030-02-01T08:30:00+00:00")
@@ -254,8 +230,8 @@ def test_project_without_evidence():
 
     names = ("RawCursor", "embed", "cached_vocabulary", "call_llm")
     real = [getattr(investigator, n) for n in names]
-    investigator.RawCursor, investigator.embed = Cursor, lambda texts, **options: [[0.0]]
-    investigator.cached_vocabulary, investigator.call_llm = lambda code, tags: {}, None
+    investigator.RawCursor, investigator.embed = Cursor, lambda *a, **options: [[0.0]]
+    investigator.cached_vocabulary, investigator.call_llm = lambda *a: {}, None
     try:
         result = investigator.investigate(Conn(), "EMPTY", "where is it?")
     finally:
@@ -275,6 +251,8 @@ def fake_world(rows, saved):
                 out = [("esc-1",)]
             elif "unnest" in sql:
                 out = []
+            elif "IS NULL" in sql:  # messages still to embed
+                out = [(0,)]
             elif "count(*)" in sql:
                 out = [(len(rows),)]
             elif "sum(length" in sql:
@@ -306,7 +284,7 @@ def patched(rows, saved, llm=None, chat=None):
     conn, cursor = fake_world(rows, saved)
     names = ("RawCursor", "embed", "cached_vocabulary", "extract_tags", "call_llm", "chat")
     real = [getattr(investigator, n) for n in names]
-    fakes = (cursor, lambda texts, **options: [[0.0]], lambda code, tags: {}, lambda *a: [], llm, chat)
+    fakes = (cursor, lambda *a, **options: [[0.0]], lambda *a: {}, lambda *a: [], llm, chat)
     for name, fake in zip(names, fakes):
         if fake is not None:
             setattr(investigator, name, fake)
@@ -324,7 +302,7 @@ def test_kept_commitment_text_is_not_a_reference():
         "issues": [{"description": "blocked again [E3]", "status": "Open", "first_reported_ref": "E1",
                     "latest_update_ref": "E1", "owner": None}]})
     saved = []
-    conn, restore = patched(rows, saved, llm=lambda system, user: (draft, {"load_s": 0, "prompt_tokens": 1, "output_tokens": 1}))
+    conn, restore = patched(rows, saved, llm=lambda system, user: (draft, {"prompt_tokens": 1, "output_tokens": 1}))
     try:
         result = investigator.investigate(conn, "P", "where is it?", "2030-02-01")
     finally:
@@ -346,15 +324,6 @@ def test_ask_retrieves_and_answers():
         restore()
     assert out["answer"] == "Dana owns it [E2]." and out["context_items"] == 2 and out["question"] == "who owns it?"
     assert out["alias_map"] == {"E2": str(rows[1]["event_id"])} and out["unverified_quotes"] == []
-
-
-def test_ollama_unreachable():
-    try:
-        embedder.ollama_post("http://127.0.0.1:9/api/chat", {"model": "m"}, 5)
-    except RuntimeError as err:
-        assert "ollama serve" in str(err)
-    else:
-        raise AssertionError("no error")
 
 
 def test_schema():
@@ -403,7 +372,7 @@ def test_cached_vocabulary():
     calls = []
     real = investigator.embed_vocabulary, investigator.VOCAB_CACHE
     with tempfile.TemporaryDirectory() as folder:
-        investigator.embed_vocabulary = lambda tags: calls.append(tags) or {t: [1.0] for t in tags}
+        investigator.embed_vocabulary = lambda tags, *a: calls.append(tags) or {t: [1.0] for t in tags}
         investigator.VOCAB_CACHE = Path(folder) / "cache"
         try:
             first = investigator.cached_vocabulary("P", ["b", "a"])
@@ -412,6 +381,8 @@ def test_cached_vocabulary():
             investigator.cached_vocabulary("P", ["a", "b", "c"])
             investigator.cached_vocabulary("Q", ["a", "b"])
             assert len(calls) == 3
+            investigator.cached_vocabulary("P", ["a", "b"], "gemini-embedding-2")
+            assert len(calls) == 4, "another embedding model must not reuse these vectors"
         finally:
             investigator.embed_vocabulary, investigator.VOCAB_CACHE = real
 

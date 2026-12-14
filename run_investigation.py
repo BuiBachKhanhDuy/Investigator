@@ -9,7 +9,7 @@ from collections import Counter
 from psycopg import RawCursor  # keeps the $1..$4 placeholders of the .sql file
 
 from db import DATA, ROOT, connect
-from embed import embed, query, to_pg
+from embed import PRIMARY, embed, to_pg
 
 
 def cosine(a: list[float], b: list[float]) -> float:
@@ -19,11 +19,12 @@ def cosine(a: list[float], b: list[float]) -> float:
     return dot / (na * nb) if na and nb else 0.0
 
 
-def embed_vocabulary(vocabulary: list[str]) -> dict[str, list[float]]:
+def embed_vocabulary(vocabulary: list[str], model: str = PRIMARY,
+                     patient: bool = False) -> dict[str, list[float]]:
     if not vocabulary:
         return {}
     prompts = [f"topic tag: {t.replace('_', ' ')}" for t in vocabulary]
-    return dict(zip(vocabulary, embed(prompts)))
+    return dict(zip(vocabulary, embed(prompts, model, patient=patient)))
 
 
 def extract_tags(
@@ -32,7 +33,7 @@ def extract_tags(
     vocab_vecs: dict[str, list[float]],
     top_k: int = 6,
 ) -> list[str]:
-    """Select top-K tags by semantic similarity (qwen3-embedding) + small exact-word bonus."""
+    """Select top-K tags by semantic similarity + small exact-word bonus."""
     if not vocab_vecs:
         return []
     words = set(re.findall(r"[a-z0-9]+", text.lower()))
@@ -69,7 +70,7 @@ def main() -> None:
             labels = ["complaint"] + [f"variant{i}" for i in range(1, len(texts))]
             reference = esc["reference_date"] + "T23:59:59Z"
 
-            for label, text, vector in zip(labels, texts, embed([query(t) for t in texts])):
+            for label, text, vector in zip(labels, texts, embed(texts, query=True)):
                 tags = extract_tags(text, vector, vocab_vecs)
                 rows = RawCursor(conn).execute(
                     sql, [project, to_pg(vector), tags, reference]

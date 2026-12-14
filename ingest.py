@@ -5,7 +5,7 @@ resolves commitment statuses.
 
 python ingest.py [--dry-run] [--limit N] [--project INV-001] [--reset]
 --reset deletes the events and commitments of the selected projects first (same transaction as the insert).
-Model: env EXTRACTOR_MODEL (gemini-* uses the Gemini API, anything else a local Ollama chat model).
+Model: env EXTRACTOR_MODEL, a Gemini model. One model for the whole run, so labels stay consistent.
 """
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
-import requests
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, TypeAdapter
 
@@ -174,27 +173,20 @@ def call_model(system: str, user: str, schema, refs: set | None = None, model: s
         result = answer.validate_json(cache.read_text(encoding="utf-8"))
         if not missing(result):  # an incomplete file is asked again and overwritten
             return result
-    if model.startswith("gemini"):
-        from google import genai
-        from google.genai import errors
-        client = genai.Client(api_key=ENV["Gemini_API_KEY"])
-        for attempt in range(1, 7):
-            try:
-                text = client.models.generate_content(model=model, contents=user, config={
-                    "system_instruction": system, "temperature": 0,
-                    "response_mime_type": "application/json", "response_schema": schema}).text
-                break
-            except errors.APIError as err:
-                if err.code not in (429, 500, 503) or attempt == 6:
-                    raise
-                print(f"  Gemini {err.code}, retry in {20 * attempt}s")
-                time.sleep(20 * attempt)
-    else:
-        resp = requests.post("http://localhost:11434/api/chat", timeout=900, json={
-            "model": model, "stream": False, "think": False, "format": answer.json_schema(), "options": {"temperature": 0},
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
-        resp.raise_for_status()
-        text = resp.json()["message"]["content"]
+    from google import genai
+    from google.genai import errors
+    client = genai.Client(api_key=ENV["Gemini_API_KEY"])
+    for attempt in range(1, 7):
+        try:
+            text = client.models.generate_content(model=model, contents=user, config={
+                "system_instruction": system, "temperature": 0,
+                "response_mime_type": "application/json", "response_schema": schema}).text
+            break
+        except errors.APIError as err:
+            if err.code not in (429, 500, 503) or attempt == 6:
+                raise
+            print(f"  Gemini {err.code}, retry in {20 * attempt}s")
+            time.sleep(20 * attempt)
     result = answer.validate_json(text)
     if missing(result):
         raise SystemExit(f"model skipped {missing(result)}; nothing written or cached. Rerun to ask again.")
@@ -280,7 +272,10 @@ def persist(conn, events: list[dict], projects: dict, actors: dict, reset: bool)
             "summary = EXCLUDED.summary, raw_payload = EXCLUDED.raw_payload, actor_id = EXCLUDED.actor_id, "
             "embedding = CASE WHEN (events.event_type, events.summary, events.tags) "
             "IS NOT DISTINCT FROM (EXCLUDED.event_type, EXCLUDED.summary, EXCLUDED.tags) "
-            "THEN events.embedding END RETURNING id",
+            "THEN events.embedding END, "
+            "embedding_gemini = CASE WHEN (events.event_type, events.summary, events.tags) "
+            "IS NOT DISTINCT FROM (EXCLUDED.event_type, EXCLUDED.summary, EXCLUDED.tags) "
+            "THEN events.embedding_gemini END RETURNING id",
             (uid("event", event_key(e)), project_id, actor_id, e["source_channel"], e["external_event_id"],
              out.event_type, noise, e["occurred_at"], thread_ref(e),
              tags, out.summary, e["raw_content"], Jsonb(payload))).fetchone()[0]
@@ -370,7 +365,7 @@ def link_project(conn, code: str, project_id, pass1: dict) -> None:
     for event_id, parent in stored.items():
         wanted = final[event_id] if event_id in final else pass1.get(event_id, parent)  # noise rows: Pass 1 link
         if wanted != parent:  # the parent summary is part of the embedded text
-            conn.execute("UPDATE events SET parent_event_id = %s, embedding = NULL WHERE id = %s", (wanted, event_id))
+            conn.execute("UPDATE events SET parent_event_id = %s, embedding = NULL, embedding_gemini = NULL WHERE id = %s", (wanted, event_id))
     # "Likely cause" in the UI: both passes picked the same parent on their own. No flag means "Possible cause".
     # persist() has just rewritten raw_payload for this run's events, so an old flag cannot survive a changed link.
     alone, _ = guard(result, [e[1] for e in events], [])
@@ -431,7 +426,7 @@ def main() -> None:
         pass1 = {e["id"]: e["parent"]["id"] if e["parent"] else None for e in events}
         for code, project in projects.items():
             link_project(conn, code, project[0], pass1)
-    print("next: python embed.py --all")
+    print("next: python embed.py")
 
 
 if __name__ == "__main__":

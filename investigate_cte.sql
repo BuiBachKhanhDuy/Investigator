@@ -5,7 +5,7 @@
 --
 -- Bind parameters:
 --   $1 :: UUID         -- target project_id
---   $2 :: VECTOR(2560) -- embedding của complaint_text (qwen3-embedding:4b)
+--   $2 :: VECTOR      -- embedding của complaint_text, cùng model với cột e.embedding (investigator.retrieve đổi cột)
 --   $3 :: TEXT[]       -- danh sách domain tags trích xuất từ complaint_text
 --   $4 :: TIMESTAMPTZ  -- reference_date (ví dụ '2026-12-10T23:59:59Z'; NULL -> NOW())
 -- ============================================================================
