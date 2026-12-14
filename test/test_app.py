@@ -159,6 +159,7 @@ def test_workflow_rolled_back():
             app.review_commitment(NoCommit(conn), {"id": p["id"], "reviewer": "Tester", "status": p["stored_status"],
                                                    "due_date": (p["due_date"] or "")[:10]})
         assert step("approve", reviewer="Tester", checks=["cause"]) == 400
+
         assert step("approve", **ok)["workflow"]["approved_by"] == "Tester"
         assert "approved by Tester" in app.report_markdown(conn, "INV-001")
         assert step("assign", owner="Sarah Miller") == 400  # the client cannot own it
@@ -177,6 +178,27 @@ def test_workflow_rolled_back():
         assert next(p for p in app.commitments(conn, "INV-001") if p["id"] == kept["id"])["status"] == "Completed"
         assert step("approve", **ok) == 409
         assert "workflow" not in saved["report"]
+
+        def refused(function, body):
+            try:
+                function(NoCommit(conn), body)
+            except app.HttpError as err:
+                return err.status
+
+        first = promises[0]
+        same = {"id": first["id"], "reviewer": "Tester", "status": first["stored_status"],
+                "due_date": (first["due_date"] or "")[:10]}
+        assert refused(app.review_commitment, {**same, "promised_by": "No Such Person"}) == 400
+        assert app.review_commitment(NoCommit(conn), {**same, "promised_by": "Sarah Miller"})["changed"]
+        moved = next(p for p in app.commitments(conn, "INV-001") if p["id"] == first["id"])
+        assert (moved["promised_by"], moved["side"]) == ("Sarah Miller", "client")
+        app.review_commitment(NoCommit(conn), {**same, "promised_by": first["promised_by"]})
+        missed = {"project_code": "INV-001", "source_event_id": first["source_event_id"], "reviewer": "Tester",
+                  "promised_by": "Daniel Nguyen", "description": "Added by hand", "due_date": "2026-12-01"}
+        assert refused(app.add_commitment, {**missed, "project_code": "INV-002", "promised_by": "David Pham"}) == 404
+        added = app.add_commitment(NoCommit(conn), missed)["id"]
+        row = next(p for p in app.commitments(conn, "INV-001") if p["id"] == added)
+        assert (row["status"], row["checked_by"], row["side"]) == ("Overdue", "Tester", "team")
     finally:
         conn.rollback()
         conn.close()

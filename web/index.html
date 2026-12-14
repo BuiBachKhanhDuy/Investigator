@@ -103,7 +103,7 @@
   .pill { display:inline-block; font-size:11px; font-weight:600; padding:0 6px; border-radius:3px; background:var(--ground);
     margin-right:6px; white-space:nowrap; }
   .pill.src { font-weight:500; margin-left:6px; vertical-align:1px; }
-  .pill.ai { color:var(--amber); background:var(--amber-bg); }
+  .pill.ai, .pill.ex { color:var(--amber); background:var(--amber-bg); }
   .pill.rec { color:var(--green); background:var(--green-bg); }
   .BROKEN, .OVERDUE { color:var(--red); background:var(--red-bg); }
   .DELAYED { color:var(--amber); background:var(--amber-bg); }
@@ -272,12 +272,33 @@ async function openEvidence(id, alias) {
           : "Only one AI pass chose this earlier message. Check it before relying on it.")),
       el("details", {}, el("summary", {}, "Technical details"),
         el("p", { className: "muted" }, `${words(e.event_type)}, ID ${e.external_event_id}`),
-        el("pre", {}, JSON.stringify(e.source_raw, null, 2))));
+        el("pre", {}, JSON.stringify(e.source_raw, null, 2))),
+      state.code && recordPromise(state.code, id));
   } catch (err) {
     drawer.replaceChildren(head, el("p", { className: "error" }, err.message));
   }
 }
 const viewButton = id => el("button", { onclick: () => openEvidence(id) }, "View");
+
+// for a promise the AI missed: it is tied to the message on screen
+function recordPromise(code, eventId) {
+  const box = el("details", {}, el("summary", {}, "Record a promise made in this message"));
+  box.addEventListener("toggle", async () => {
+    if (!box.open || box.children.length > 1) return;
+    const everyone = await api(`/api/projects/${code}/people`);
+    const by = personSelect(everyone, ""), what = el("input", { maxLength: 500 }), due = el("input", { type: "date" });
+    const said = el("p", { className: "muted", role: "status" });
+    box.append(reviewerField(), el("label", {}, "Promised by", by), el("label", {}, "What was promised", what),
+      el("label", {}, "Due date, if any", due), el("button", { onclick: async () => {
+        try {
+          await api("/api/commitments/add", post({ project_code: code, source_event_id: eventId, promised_by: by.value,
+            description: what.value, due_date: due.value, reviewer: reviewer() }));
+          said.textContent = "Recorded. It shows on the Findings page.";
+        } catch (err) { said.textContent = err.message; }
+      } }, "Record"), said);
+  });
+  return box;
+}
 
 /* ---------- pipeline (AI run panel) ---------- */
 const STAGES = ["Filter out noise", "Find the evidence", "Write the finding", "Check the citations"];
@@ -358,7 +379,9 @@ const bullets = items => items && items.length ? el("ul", { className: "plain" }
 const table = (heads, rows) => el("div", { className: "scroll" }, el("table", {},
   el("thead", {}, el("tr", {}, heads.map(h => el("th", { scope: "col" }, h)))),
   el("tbody", {}, rows.map(cells => el("tr", {}, cells.map(c => el("td", {}, c)))))));
-const srcPill = kind => el("span", { className: "pill src " + kind }, kind === "ai" ? "AI-written" : "From records");
+const srcPill = kind => el("span", { className: "pill src " + kind },
+  { ai: "AI-written", ex: "AI-extracted, not checked", rec: "From records" }[kind]);
+const clientPill = p => p.side === "client" ? el("span", { className: "pill src" }, "Client's promise") : null;
 const panel = (title, kind, ...kids) => el("section", { className: "panel" },
   el("h2", {}, title, kind ? srcPill(kind) : null), ...kids);
 const note = text => el("p", { className: "muted" }, text);
@@ -368,7 +391,7 @@ const noReport = () => el("p", { className: "muted" }, "No investigation yet for
 const PILL = { Overdue: "OVERDUE", Completed: "KEPT", "In Progress": "DELAYED" };
 const statusPill = s => el("span", { className: "pill " + (PILL[s] || "") }, s);
 const missedPromises = report => report.promises_ledger
-  .filter(p => p.overdue || p.status === "BROKEN" || p.status === "DELAYED")
+  .filter(p => p.side !== "client" && (p.overdue || p.status === "BROKEN" || p.status === "DELAYED"))
   .sort((x, y) => (x.due_date || "9999").localeCompare(y.due_date || "9999"));
 const track = steps => el("ol", { className: "track" }, steps.map(s => {
   const id = state.data.report.alias_map[s.event_ref];
@@ -648,7 +671,7 @@ const trustLine = d => {
     : v.pct === null ? "This report cites no sources. Verify it by hand before using it."
     : `Only ${percent(v.pct)} of citations could be verified. Check the sources before using this.`);
 };
-const commitmentRows = items => items.map(c => [c.description, c.promised_by || "Unknown",
+const commitmentRows = items => items.map(c => [[c.description, clientPill(c)], c.promised_by || "Unknown",
   el("span", { className: "date" }, day(c.due_date)), statusPill(c.status), viewButton(c.source_event_id)]);
 function overviewPage() {
   fill("overview", async () => {
@@ -674,7 +697,7 @@ function overviewPage() {
         panel("Latest reported blockers", "rec", o.blockers.length ? table(["When", "From", "Blocker", ""], o.blockers.map(b =>
             [el("span", { className: "date" }, when(b.occurred_at)), b.actor_name || "Unknown", b.summary, viewButton(b.id)]))
           : note("None recorded."), note("The data does not say whether a blocker was cleared afterwards.")),
-        panel("Outstanding commitments", "rec", open.length ? table(["Promise", "Promised by", "Due", "Status", "Source"],
+        panel("Outstanding commitments", open.every(c => c.checked_by) ? "rec" : "ex", open.length ? table(["Promise", "Promised by", "Due", "Status", "Source"],
             commitmentRows(open.slice(0, 8))) : note("None outstanding."),
           open.length > 8 ? note(`Showing 8 of ${open.length}. `) : null, link(`#/p/${code}/findings`, "All commitments and issues"))),
       panel("Unresolved issues", "ai", !found.investigated ? noReport() : issues.length ? table(["Issue", "Latest update", "Owner", "Status", "Source"],
@@ -754,15 +777,16 @@ function evidencePage() {
 function findingsPage() {
   fill("findings", async () => {
     const code = state.code, d = state.data;
-    const [items, found] = await Promise.all(["commitments", "issues"].map(k => api(`/api/projects/${code}/${k}`)));
+    const [items, found, everyone] = await Promise.all(["commitments", "issues", "people"].map(k => api(`/api/projects/${code}/${k}`)));
     const box = el("div");
     const check = c => {
       const status = el("select", { "aria-label": "Recorded status" },
         ["PENDING", "KEPT", "DELAYED", "BROKEN", "CANCELLED"].map(s => el("option", { value: s }, words(s))));
       status.value = c.stored_status;
       const due = el("input", { type: "date", "aria-label": "Due date", value: (c.due_date || "").slice(0, 10) });
+      const by = personSelect(everyone, c.promised_by);
       return el("div", {}, el("div", { className: "muted" }, c.checked_by ? `✓ Checked by ${c.checked_by}` : "AI, not checked"),
-        status, " ", due, " ", el("button", { onclick: () => reviewPromise(c.id, status.value, due.value) },
+        by, " ", status, " ", due, " ", el("button", { onclick: () => reviewPromise(c.id, status.value, due.value, by.value) },
           c.checked_by ? "Update" : "Confirm"));
     };
     const draw = () => {
@@ -773,8 +797,9 @@ function findingsPage() {
           el("button", { "aria-pressed": name === state.cfilter, onclick: () => { state.cfilter = name; draw();
             box.querySelector("[aria-pressed=true]").focus(); } },
             `${name} ${name === "All" ? items.length : items.filter(c => c.status === name).length}`))),
-        rows.length ? table(["Promise", "Promised by", "Promised on", "Due", "Status", "Source", "Proof it was done", "Check"], rows.map(c =>
-          [c.description, c.promised_by || "Unknown", el("span", { className: "date" }, day(c.created_at)),
+        rows.length ? table(["Promise", "Promised by", "To", "Promised on", "Due", "Status", "Source", "Status shown by", "Check"], rows.map(c =>
+          [[c.description, clientPill(c)], c.promised_by || "Unknown", c.promised_to || "—",
+            el("span", { className: "date" }, day(c.created_at)),
             el("span", { className: "date" }, day(c.due_date)), statusPill(c.status), viewButton(c.source_event_id),
             c.resolution_event_id ? viewButton(c.resolution_event_id)
               : el("span", { className: "muted" }, c.stored_status === "KEPT" ? "No message found" : "—"), check(c)]))
@@ -790,8 +815,9 @@ function findingsPage() {
           el("span", { className: "pill " + (i.status === "Open" ? "OVERDUE" : "") }, i.status),
           i.event_id ? viewButton(i.event_id) : "—", i.latest_event_id ? viewButton(i.latest_event_id) : "—"]))
       : note("The last report found no separate issues, or it predates issue tracking. Investigate again to refresh.");
-    return [panel("Commitments", "rec", el("div", { className: "row" }, reviewerField()),
-        note("The AI set each status and due date when the messages were loaded. Open the source, then confirm or correct it. Cancelled also covers \"not a promise\"."),
+    return [panel("Commitments", items.every(c => c.checked_by) ? "rec" : "ex", el("div", { className: "row" }, reviewerField()),
+        note("The AI read these from the messages. Open the source, then confirm or correct who promised, the status and the date. " +
+          "Cancelled also covers \"not a promise\". For a missed promise, open its message and record it there."),
         box), panel("Issues", "ai", issueTable,
         found.investigated ? note("Written by the AI from cited messages. Owners appear only when a message names them.") : null),
       d ? el("div", { className: "two" }, panel("Contributing factors", "ai", bullets(d.report.root_cause.contributing_factors)),
@@ -799,11 +825,18 @@ function findingsPage() {
   });
 }
 
-async function reviewPromise(id, status, due_date) {
+const personSelect = (everyone, name) => {
+  const select = el("select", { "aria-label": "Promised by" }, el("option", { value: "" }, "Unknown"),
+    everyone.map(p => el("option", { value: p.name }, p.name)));
+  select.value = name || "";
+  return select;
+};
+
+async function reviewPromise(id, status, due_date, promised_by) {
   if (!reviewer()) return showError("Type your name first.");
   showError("");
   try {
-    await api("/api/commitments/review", post({ id, status, due_date, reviewer: reviewer() }));
+    await api("/api/commitments/review", post({ id, status, due_date, promised_by, reviewer: reviewer() }));
     const data = state.data;
     if (data) {  // the approval gate depends on these records
       Object.assign(data, await api("/api/reports/" + data.project_code));
@@ -838,10 +871,10 @@ function reportPage() {
       trustLine(d),
       panel("1. What happened", "ai", el("p", { className: "cause" }, rich(r.root_cause.summary)), track(r.causal_timeline)),
       panel("2. Who was involved", "rec", people.length ? el("p", {}, people.join(", ")) : note("None recorded.")),
-      panel("3. What was promised", "rec", r.promises_ledger.length ? table(["Promise", "Promised by", "Promised on", "Due", "Status", "Source"],
-        r.promises_ledger.map(p => [p.description, p.promised_by, el("span", { className: "date" }, day(p.promised_at)),
+      panel("3. What was promised", d.gate.unchecked ? "ex" : "rec", r.promises_ledger.length ? table(["Promise", "Promised by", "Promised on", "Due", "Status", "Source"],
+        r.promises_ledger.map(p => [[p.description, clientPill(p)], p.promised_by, el("span", { className: "date" }, day(p.promised_at)),
           el("span", { className: "date" }, day(p.due_date)), pills(p), badge(alias(p))])) : note("None recorded.")),
-      panel("4. What was delivered", "rec", "delivered" in r ? [bullets(r.delivered), note("Kept commitments only, read from the records.")] : old),
+      panel("4. What was delivered", d.gate.unchecked ? "ex" : "rec", "delivered" in r ? [bullets(r.delivered), note("Kept commitments only, read from the records.")] : old),
       panel("5. What went wrong", "ai", el("h2", {}, "Contributing factors"), bullets(r.root_cause.contributing_factors),
         el("h2", {}, "Communication gaps"), bullets(r.root_cause.communication_gaps)),
       panel("6. What remains unresolved", "ai", "issues" in r ? (issues.length ? table(["Issue", "Owner", "Status", "Source"], issues.map(i =>
@@ -924,7 +957,7 @@ function showEarly(ledger) {
   $("early").replaceChildren(el("h2", {}, "Promises on record"),
     ledger.length ? table(["Promise", "Promised by", "Due", "Status"], ledger.map(p =>
       [p.description, p.promised_by, el("span", { className: "date" }, day(p.due_date)), pills(p)])) : note("None recorded."),
-    note("From records, not written by the AI. The report follows."));
+    note("Promise records, read by AI from the messages when they were loaded. The report follows."));
   $("early").hidden = false;
 }
 

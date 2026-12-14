@@ -11,7 +11,8 @@ import ingest  # noqa: E402
 from db import DATA, connect  # noqa: E402
 from embed import MODELS, PRIMARY, to_pg  # noqa: E402
 from ingest import (ExtractedEvent, ProjectPass2Result, due_date, event_key, guard, parse_ts,  # noqa: E402
-                    prepare, strip_quotes)
+                    prepare, strip_quotes,
+                    Promised, Promises, guard_promises)
 
 
 def test_prepare_and_helpers():
@@ -63,20 +64,12 @@ def test_every_identity_resolves():
 def test_guard():
     times = [parse_ts(f"2026-11-0{d}T00:00:00Z") for d in (1, 2, 3)]
     links = [(1, 0), (2, 5), (0, 1), (1, 1), (2, -1)]  # only the first is valid
-    res = [(0, "KEPT", 2), (1, "KEPT", 0), (2, "BROKEN", None), (3, "BROKEN", None), (4, "DELAYED", None),
-           (9, "KEPT", 2)]
-    parents, resolved = guard(
-        ProjectPass2Result(parent_links=[{"child_idx": c, "parent_idx": p} for c, p in links],
-                           commitment_resolutions=[{"commitment_idx": c, "status": s, "resolution_idx": i}
-                                                   for c, s, i in res]),
-        times, [(0, None), (1, None), (0, times[1]), (0, parse_ts("2027-01-01T00:00:00Z")), (0, times[1])])
+    parents = guard(ProjectPass2Result(parent_links=[{"child_idx": c, "parent_idx": p} for c, p in links]), times)
     assert parents == {1: 0}, parents
-    assert resolved == {0: ("KEPT", 2), 2: ("BROKEN", None)}, resolved
     only_links = ProjectPass2Result(
-        parent_links=[{"child_idx": 2, "parent_idx": 1}, {"child_idx": 1, "parent_idx": 0}],
-        commitment_resolutions=[])
-    assert guard(only_links, times, [], {2: 0})[0] == {2: 0, 1: 0}, "pass 1 link must win, pass 2 fills the rest"
-    assert guard(only_links, times, [], {1: 2})[0] == {2: 1, 1: 0}, "an invalid pass 1 link is replaced"
+        parent_links=[{"child_idx": 2, "parent_idx": 1}, {"child_idx": 1, "parent_idx": 0}])
+    assert guard(only_links, times, {2: 0}) == {2: 0, 1: 0}, "pass 1 link must win, pass 2 fills the rest"
+    assert guard(only_links, times, {1: 2}) == {2: 1, 1: 0}, "an invalid pass 1 link is replaced"
 
 
 def test_incomplete_answer_is_never_cached():
@@ -135,8 +128,7 @@ def test_second_ingest_changes_nothing():
     events = [first, event(2, "PROMISE", first), event(3, "STATUS_UPDATE"), event(4, "CHATTER", first)]
     saved = ingest.call_model  # Pass 2 adds the one link Pass 1 does not have: event 3 -> event 2
     ingest.call_model = lambda *a: ProjectPass2Result(parent_links=[{"child_idx": 2, "parent_idx": 1},
-                                                                    {"child_idx": 1, "parent_idx": 0}],
-                                                      commitment_resolutions=[])
+                                                                    {"child_idx": 1, "parent_idx": 0}])
     conn = connect()
     try:
         project_id = uuid.uuid4()
@@ -168,6 +160,61 @@ def test_second_ingest_changes_nothing():
         assert len(before) == 4 and sum(r[2] for r in before) == 3
         ingest_once(events[:1])  # like --limit: links outside the run stay
         assert snapshot() == before, (before, snapshot())
+    finally:
+        conn.rollback()
+        conn.close()
+        ingest.call_model = saved
+
+
+def promised(ref, by, text, due=None, status="PENDING", proof=None):
+    return Promised(source_ref=ref, promised_by=by, deliverable=text, due_date=due, status=status, proof_ref=proof)
+
+
+def test_guard_promises():
+    messages = [(n, parse_ts(f"2026-11-0{n}T00:00:00Z")) for n in (1, 2, 3)]
+    people = {"A": "id-a", "B": "id-b"}
+    rows = guard_promises([
+        promised("E2", "A", "send it", "2026-11-05", "KEPT", "E3"),
+        promised("E2", "B", "test it", None, "KEPT", "E1"),      # proof older than the promise
+        promised("E2", "Nobody", "ship it", "2026-11-05", "BROKEN"),
+        promised("E2", "A", "Send it"),                           # the same promise twice
+        promised("E9", "A", "no such message"),
+        promised("E1", "A", "late", "2027-01-01", "BROKEN"),      # not due yet and nothing proves it
+    ], messages, people)
+    assert [(r["source_event_id"], r["promised_by"], r["status"], r["resolution_event_id"]) for r in rows] == [
+        (2, "id-a", "KEPT", 3), (2, "id-b", "PENDING", None), (2, None, "BROKEN", None), (1, "id-a", "PENDING", None)]
+
+
+def test_reading_promises_again_keeps_what_a_person_checked():
+    answer = {"promises": [promised("E1", "A", "send it"), promised("E1", "B", "test it"),
+                           promised("E2", "B", "ship it")]}
+    saved = ingest.call_model
+    ingest.call_model = lambda *a: Promises(**answer)
+    conn = connect()
+    try:
+        project, event = uuid.uuid4(), uuid.uuid4()
+        conn.execute("INSERT INTO projects (id, project_code, project_name, client_name) VALUES (%s,'TEST-PROMISE','t','t')",
+                     (project,))
+        actors = {}
+        for name in ("A", "B"):
+            actors[name] = uuid.uuid4()
+            conn.execute("INSERT INTO actors (id, full_name, role) VALUES (%s,%s,'DEV')", (actors[name], name))
+            conn.execute("INSERT INTO events (id, project_id, actor_id, source_channel, external_event_id, event_type, "
+                         "occurred_at, summary, raw_content) VALUES (%s,%s,%s,'CHAT',%s,'PROMISE',%s,'s','r')",
+                         (event if name == "A" else uuid.uuid4(), project, actors[name], name,
+                          "2026-11-01T00:00:00Z" if name == "A" else "2026-11-02T00:00:00Z"))
+        rows = lambda: conn.execute("SELECT description, promised_by, review IS NOT NULL FROM commitments "
+                                    "WHERE project_id = %s ORDER BY 1", (project,)).fetchall()
+        ingest.extract_promises(conn, "TEST-PROMISE", project)
+        assert rows() == [("send it", actors["A"], False), ("ship it", actors["B"], False),
+                          ("test it", actors["B"], False)]
+        # a person moves "send it" from A to B; the model says A again, and rewords the other message's promise
+        conn.execute("UPDATE commitments SET promised_by = %s, review = %s::jsonb WHERE project_id = %s "
+                     "AND description = 'send it'", (actors["B"], json.dumps({"by": "T"}), project))
+        answer["promises"][2] = promised("E2", "B", "ship it today")
+        ingest.extract_promises(conn, "TEST-PROMISE", project)
+        assert rows() == [("send it", actors["B"], True), ("ship it today", actors["B"], False),
+                          ("test it", actors["B"], False)], rows()
     finally:
         conn.rollback()
         conn.close()

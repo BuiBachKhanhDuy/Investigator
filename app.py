@@ -149,6 +149,36 @@ def update_workflow(conn, body: dict) -> dict:
     return {"status": status, "workflow": flow}
 
 
+def project_people(conn, project_id) -> dict:
+    """name -> (actor id, role) for everyone who wrote on the project, the client included."""
+    return {name: (actor, role) for name, role, actor in conn.execute(
+        "SELECT DISTINCT a.full_name, a.role, a.id FROM events e JOIN actors a ON a.id = e.actor_id "
+        "WHERE e.project_id = %s ORDER BY 1", (project_id,))}
+
+
+def people(conn, code: str) -> list[dict]:
+    return [{"name": name, "role": role} for name, (_, role) in project_people(conn, project_row(conn, code)[0]).items()]
+
+
+def due_field(body: dict) -> date | None:
+    day = text_field(body, "due_date", 10, required=False)
+    try:
+        return date.fromisoformat(day) if day else None
+    except ValueError:
+        raise HttpError(400, "due_date must be YYYY-MM-DD") from None
+
+
+def end_of_day(day: date | None) -> datetime | None:  # the end of that business day, as ingestion writes it
+    return day and datetime(day.year, day.month, day.day, 16, 59, tzinfo=timezone.utc)
+
+
+def promiser(conn, project_id, name: str):
+    found = project_people(conn, project_id).get(name)
+    if not found:
+        raise HttpError(400, "promised_by must be someone on this project")
+    return found[0]
+
+
 def review_commitment(conn, body: dict) -> dict:
     """A person confirms or corrects what the AI recorded about one promise. The earlier values stay in history."""
     try:
@@ -158,31 +188,49 @@ def review_commitment(conn, body: dict) -> dict:
     reviewer, status = text_field(body, "reviewer", 100), text_field(body, "status", 20)
     if status not in PROMISE_STATUSES:
         raise HttpError(400, "unknown status")
-    try:
-        day = text_field(body, "due_date", 10, required=False)
-        day = date.fromisoformat(day) if day else None
-    except ValueError:
-        raise HttpError(400, "due_date must be YYYY-MM-DD") from None
-    row = conn.execute("SELECT status, due_date, review FROM commitments WHERE id = %s FOR UPDATE", (key,)).fetchone()
+    day, name = due_field(body), text_field(body, "promised_by", 100, required=False)
+    row = conn.execute("SELECT status, due_date, review, promised_by, project_id FROM commitments WHERE id = %s "
+                       "FOR UPDATE", (key,)).fetchone()
     if not row:
         raise HttpError(404, "no such promise")
-    old_status, old_due, review = row[0], row[1], row[2] or {}
+    old_status, old_due, review, old_by = row[0], row[1], row[2] or {}, row[3]
+    by = promiser(conn, row[4], name) if name else old_by  # empty: leave the name as it is
     old_day = old_due and old_due.astimezone(timezone.utc).date()
-    # an unchanged day keeps its stored time; a new one is the end of that business day, as ingestion writes it
-    due = old_due if day == old_day else day and datetime(day.year, day.month, day.day, 16, 59, tzinfo=timezone.utc)
-    changed = status != old_status or day != old_day
+    due = old_due if day == old_day else end_of_day(day)  # an unchanged day keeps its stored time
+    changed = status != old_status or day != old_day or by != old_by
     now = conn.execute("SELECT now()").fetchone()[0].isoformat()
     review.update(by=reviewer, at=now)
     if changed:
         review["changed_at"] = now
         review["history"] = review.get("history", []) + [
-            {"by": reviewer, "at": now, "status": old_status, "due_date": old_day and old_day.isoformat()}]
+            {"by": reviewer, "at": now, "status": old_status, "due_date": old_day and old_day.isoformat(),
+             "promised_by": old_by and str(old_by)}]
     # the message the AI cited as proof belongs to the status it chose, so a new status drops it
-    conn.execute("UPDATE commitments SET status = %s, due_date = %s, review = %s::jsonb, "
+    conn.execute("UPDATE commitments SET status = %s, due_date = %s, promised_by = %s, review = %s::jsonb, "
                  "resolution_event_id = CASE WHEN %s THEN resolution_event_id END WHERE id = %s",
-                 (status, due, json.dumps(review), status == old_status, key))
+                 (status, due, by, json.dumps(review), status == old_status, key))
     conn.commit()
     return {"changed": changed}
+
+
+def add_commitment(conn, body: dict) -> dict:
+    """A person records a promise the AI missed, tied to the message that made it."""
+    project_id = project_row(conn, text_field(body, "project_code", 50))[0]
+    reviewer, description = text_field(body, "reviewer", 100), text_field(body, "description", 500)
+    by, day = promiser(conn, project_id, text_field(body, "promised_by", 100)), due_field(body)
+    try:
+        source = uuid.UUID(text_field(body, "source_event_id", 40))
+    except ValueError:
+        raise HttpError(400, "source_event_id must be a UUID") from None
+    if not conn.execute("SELECT 1 FROM events WHERE id = %s AND project_id = %s", (source, project_id)).fetchone():
+        raise HttpError(404, "no such message on this project")
+    now = conn.execute("SELECT now()").fetchone()[0].isoformat()
+    key = uuid.uuid4()
+    conn.execute("INSERT INTO commitments (id, project_id, source_event_id, promised_by, description, due_date, review) "
+                 "VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb)", (key, project_id, source, by, description, end_of_day(day),
+                 json.dumps({"by": reviewer, "at": now, "changed_at": now, "added": True})))
+    conn.commit()
+    return {"id": str(key)}
 
 
 def event_detail(conn, event_id: str) -> dict:
@@ -228,7 +276,8 @@ def list_projects(conn, query: dict) -> list[dict]:
         "SELECT p.project_code, p.project_name, p.client_name, p.status, "
         "(SELECT status FROM escalations WHERE project_id = p.id ORDER BY created_at DESC LIMIT 1), "
         "(SELECT max(occurred_at) FROM events WHERE project_id = p.id), "
-        "(SELECT count(*) FROM commitments WHERE project_id = p.id AND status NOT IN ('KEPT', 'CANCELLED')), "
+        "(SELECT count(*) FROM commitments c LEFT JOIN actors a ON a.id = c.promised_by WHERE c.project_id = p.id "
+        "AND c.status NOT IN ('KEPT', 'CANCELLED') AND a.role IS DISTINCT FROM 'CLIENT'), "
         # null when the newest report predates issues: not the same as no issues
         "(SELECT CASE WHEN r ? 'issues' THEN (SELECT count(*) FROM jsonb_array_elements(r->'issues') i "
         "WHERE i->>'status' <> 'Resolved') END FROM (SELECT investigation_report r FROM escalations "
@@ -247,11 +296,14 @@ def commitments(conn, code: str) -> list[dict]:
              "due_date": r[4] and r[4].isoformat(), "stored_status": r[5], "checked_by": r[8],
              # a person confirming KEPT is proof enough
              "status": brief_status(r[5], r[4], bool(r[6] or r[8]), now),
+             "promised_to": r[9], "side": "client" if r[10] == "CLIENT" else "team",
              "source_event_id": r[7], "resolution_event_id": r[6] and str(r[6])}
             for r in conn.execute(
                 "SELECT c.id::text, c.description, a.full_name, e.occurred_at, c.due_date, c.status, c.resolution_event_id, "
-                "c.source_event_id::text, c.review->>'by' FROM commitments c JOIN events e ON e.id = c.source_event_id "
-                "LEFT JOIN actors a ON a.id = c.promised_by WHERE c.project_id = %s ORDER BY e.occurred_at", (project_id,))]
+                "c.source_event_id::text, c.review->>'by', t.full_name, a.role FROM commitments c "
+                "JOIN events e ON e.id = c.source_event_id LEFT JOIN actors a ON a.id = c.promised_by "
+                "LEFT JOIN actors t ON t.id = c.promised_to WHERE c.project_id = %s "
+                "ORDER BY e.occurred_at, c.description", (project_id,))]
 
 
 def overview(conn, code: str) -> dict:
@@ -271,8 +323,9 @@ def overview(conn, code: str) -> dict:
         (project_id,))]
     return {"project_code": code, "blockers": blockers, "project_name": name, "client_name": client, "status": status,
             "metrics": {"total_events": events, "signal_events": signal, "total_commitments": len(items),
-                        "overdue_commitments": sum(c["status"] == "Overdue" for c in items),
-                        "unverified_commitments": sum(c["status"] == "Unverified" for c in items),
+                        "overdue_commitments": sum(c["status"] == "Overdue" and c["side"] == "team" for c in items),
+                        "unverified_commitments": sum(c["status"] == "Unverified" and c["side"] == "team"
+                                                      for c in items),
                         "unresolved_issues": sum(i["status"] != "Resolved" for i in report["report"]["issues"])
                         if report and "issues" in report["report"] else None},  # None: report predates issues
             "investigation": report and {"id": report["id"], "created_at": report["created_at"],
@@ -322,7 +375,8 @@ def report_markdown(conn, code: str) -> str:
              "## 2. Who was involved (from records)", ", ".join(people) or none, "",
              "## 3. What was promised (from records)",
              bullets(f"{p['description']} ({p['promised_by']}, promised {day(p['promised_at'])}, due {day(p['due_date'])}, "
-                     f"{p['status'].lower()}{', overdue' if p['overdue'] else ''}) [{p['evidence_ref'].strip('[]')}]"
+                     f"{p['status'].lower()}{', overdue' if p['overdue'] else ''}"
+                     f"{', the client’s own' if p.get('side') == 'client' else ''}) [{p['evidence_ref'].strip('[]')}]"
                      for p in ledger), "",
              "## 4. What was delivered (from records: kept commitments only)", bullets(r["delivered"]) if "delivered" in r else new, "",
              "## 5. What went wrong (AI-written)", bullets(r["root_cause"]["contributing_factors"] + r["root_cause"]["communication_gaps"]), "",
@@ -405,7 +459,7 @@ def text_field(body: dict, name: str, limit: int, required: bool = True) -> str:
 
 
 PROJECT_VIEWS = {"overview": overview, "timeline": timeline, "commitments": commitments, "issues": issues,
-                 "sources": sources}
+                 "sources": sources, "people": people}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -486,7 +540,8 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     def post(self) -> None:
-        human = {"/api/workflow": update_workflow, "/api/commitments/review": review_commitment}
+        human = {"/api/workflow": update_workflow, "/api/commitments/review": review_commitment,
+                 "/api/commitments/add": add_commitment}
         if self.path in human:  # no model involved, so it does not wait for BUSY
             body = self.body()
             with connect() as conn:

@@ -66,7 +66,7 @@ def test_build_ledger():
     ledger = build_ledger(rows, "2030-02-01")
     assert [p["evidence_ref"] for p in ledger] == ["E2", "E3", "E4", "E5", "E6"]
     assert [p["overdue"] for p in ledger] == [True, False, False, False, True], "due on the reference date is not late"
-    assert ledger[0] == {"description": "ship it", "promised_by": "A (DEV)", "promised_at": made.isoformat(),
+    assert ledger[0] == {"side": "team", "description": "ship it", "promised_by": "A (DEV)", "promised_at": made.isoformat(),
                          "due_date": "2030-01-31", "status": "BROKEN", "overdue": True, "evidence_ref": "E2"}
     assert ledger[3]["due_date"] is None
 

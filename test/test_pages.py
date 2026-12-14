@@ -26,12 +26,12 @@ ROUTES = {
     "p/INV-001/overview": ("overview", ["Total events", "Latest reported blockers", "Outstanding commitments", "AI-written", "From records"]),
     "p/INV-001/timeline": ("timeline", ["Message ID", "Person", "To (included)", "Daniel Nguyen"]),
     "p/INV-001/evidence": ("evidence", ["Messages the report cites", "Noise filtered by source"]),
-    "p/INV-001/findings": ("findings", ["Proof it was done", "Overdue", "Communication gaps"]),
+    "p/INV-001/findings": ("findings", ["Status shown by", "Overdue", "Communication gaps"]),
     "p/INV-001/case": ("case", ["Client complaint", "Investigate"]),
     "p/INV-001/report": ("report", ["1. What happened", "2. Who was involved", "7. Next actions"]),
     "p/INV-001/ask": ("ask", ["Who promised to resolve the issue?", "Which actions are still pending?"]),
     "p/INV-001/sources": ("sources", ["Noise (filtered out)", "Latest message"]),
-    "p/INV-002/findings": ("findings", ["Commitments", "Completed", "Proof it was done"]),
+    "p/INV-002/findings": ("findings", ["Commitments", "Completed", "Status shown by"]),
     "settings": ("settings", ["Report model", "Embedding model"]),
     "p/NOPE/overview": ("missing", ["Nothing at", "Back to the dashboard"]),
     "p/INV-001/nope": ("missing", ["Back to the dashboard"]),
@@ -99,7 +99,7 @@ def test_promises_show_before_the_report():
         finally:
             app.investigate, app.INDEX = real
             slow.shutdown()
-    for text in ("Promises on record", "Ship the early ledger", "not written by the AI"):
+    for text in ("Promises on record", "Ship the early ledger", "read by AI from the messages"):
         assert text in shown, (text, shown[:600])
 
 

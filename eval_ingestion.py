@@ -38,10 +38,11 @@ def main() -> None:
             "e.raw_payload->'source_raw'->'merged_message_ids', par.external_event_id "
             "FROM events e JOIN projects p ON p.id = e.project_id LEFT JOIN actors a ON a.id = e.actor_id "
             "LEFT JOIN events par ON par.id = e.parent_event_id").fetchall()
-        commits = {r[:3]: r[3:] for r in conn.execute(
-            "SELECT p.project_code, e.source_channel, e.external_event_id, c.status, r.external_event_id FROM commitments c "
+        commits = conn.execute(
+            "SELECT p.project_code, e.source_channel, e.external_event_id, a.full_name, c.status, r.external_event_id, "
+            "c.due_date FROM commitments c LEFT JOIN actors a ON a.id = c.promised_by "
             "LEFT JOIN events r ON r.id = c.resolution_event_id "
-            "JOIN events e ON e.id = c.source_event_id JOIN projects p ON p.id = c.project_id")}
+            "JOIN events e ON e.id = c.source_event_id JOIN projects p ON p.id = c.project_id").fetchall()
     got = {r[:3]: r[3:] for r in rows}
     both = [k for k in gold if k in got]
 
@@ -91,17 +92,29 @@ def main() -> None:
     for name, n in Counter(v or "unrelated" for v in how.values()).most_common():
         print(f"  {name:31s} {n}")
 
-    commitments = json.loads((DATA / "seed" / "commitments.json").read_text(encoding="utf-8"))
-    want = {ids[c["source_fixture_id"]]: c for c in commitments}
-    found = [k for k in want if k in commits]
-    print(f"commitments: found {pct(len(found), len(want))} of gold, {len(commits)} rows in DB")
-    print(f"commitments.status accuracy (on found): {pct(sum(commits[k][0] == want[k]['status'] for k in found), len(found))}")
-    for (expected, actual), n in Counter((want[k]["status"], commits[k][0]) for k in found
-                                         if commits[k][0] != want[k]["status"]).most_common():
-        print(f"  {expected:8s} -> {actual:8s} {n}")
-    evidenced = [k for k in found if want[k]["resolution_fixture_id"]]
-    right = sum(commits[k][1] == ids[want[k]["resolution_fixture_id"]][2] for k in evidenced)
-    print(f"resolution event accuracy: {pct(right, len(evidenced))}")
+    gold_promises = json.loads((DATA / "seed" / "commitments.json").read_text(encoding="utf-8"))
+    matched, used = [], set()
+    for want in gold_promises:  # a row from the same message; prefer the same promiser, then the same due day
+        key = ids[want["source_fixture_id"]]
+        due = (want["due_date"] or "")[:10]
+        near = [(i, c) for i, c in enumerate(commits) if c[:3] == key and i not in used]
+        if near:
+            i, row = max(near, key=lambda x: (x[1][3] == want["promised_by_full_name"], str(x[1][6] or "")[:10] == due))
+            used.add(i)
+            matched.append((want, row, due))
+    n = len(matched)
+    print(f"promises: found {pct(n, len(gold_promises))} of gold, {len(commits)} rows in DB")
+    print(f"  promiser correct {pct(sum(r[3] == w['promised_by_full_name'] for w, r, _ in matched), n)}, "
+          f"due day correct {pct(sum(str(r[6] or '')[:10] == d for _, r, d in matched), n)}, "
+          f"status correct {pct(sum(r[4] == w['status'] for w, r, _ in matched), n)}")
+    evidenced = [(w, r) for w, r, _ in matched if w["resolution_fixture_id"]]
+    right = sum(r[5] == ids[w["resolution_fixture_id"]][2] for w, r in evidenced)
+    print(f"  resolution message correct {pct(right, len(evidenced))}")
+    fixture = {k: g["fixture_id"] for k, g in gold.items()}
+    print(f"rows beyond gold, to be read by a person: {len(commits) - n}")
+    for i, c in enumerate(commits):
+        if i not in used:
+            print(f"  {fixture.get(c[:3], '?')} {c[3]} {c[4]}")
 
 
 if __name__ == "__main__":

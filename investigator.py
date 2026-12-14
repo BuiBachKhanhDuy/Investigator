@@ -139,6 +139,7 @@ def build_ledger(rows: list[dict], reference_date: str) -> list[dict]:
             "promised_by": f"{r['actor_name'] or 'unknown'} ({r['actor_role'] or 'unknown'})",
             "promised_at": made.isoformat() if made else None, "due_date": due, "status": status,
             "overdue": status != "KEPT" and due is not None and due < reference_date,
+            "side": "client" if r["actor_role"] == "CLIENT" else "team",  # the client's own promises are not our delivery
             "evidence_ref": f"E{k}"})
     return ledger
 
@@ -510,7 +511,8 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     # delivered = kept commitments only, read from the records: a 4B model wrote "delivered" for broken promises.
     # Built after the alias check: stored text such as "fix error E500" is not a reference (its own ref is in the ledger).
     report["delivered"] = [f"{p['description']} (promised by {p['promised_by']}, due {p['due_date'] or 'no date'}) "
-                           f"[{p['evidence_ref']}]" for p in report["promises_ledger"] if p["status"] == "KEPT"]
+                           f"[{p['evidence_ref']}]" for p in report["promises_ledger"]
+                           if p["status"] == "KEPT" and p["side"] == "team"]
     report["unverified_quotes"] = unverified_quotes(report, raws)
     if ahead:  # written by code, so it is added after the reference checks and cannot be argued away by the model
         notice = (f"The complaint describes {', '.join(ahead)}, after the reference date {reference_date}, so it was "
