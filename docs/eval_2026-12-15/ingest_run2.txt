@@ -1,0 +1,224 @@
+
+investigator gemini-3.5-flash-lite, judge gemini-3.5-flash
+
+## 1. Per query
+| Query | Retrieval / LLM / total s | Noise red. % | Token sav. % | Citation acc. % | Key evidence cited (causal) | Findings Y/P/N/unproven | Claims supported | Ledger | must_not / red_herring |
+|---|---|---|---|---|---|---|---|---|---|
+| INV-001 primary | 0.5 / 6.2 / 6.7 | 75.2 | 35.4 | 100.0 | 5/6 (5) | 2/2/1/0 | 100% (18 yes, 0 partial, 0 no of 18) | 4/4 (+5) | none |
+| INV-001 variant1 | 0.5 / 5.0 / 5.5 | 73.8 | 33.9 | 100.0 | 5/6 (5) | 3/1/1/0 | 93% (14 yes, 0 partial, 1 no of 15) | 4/4 (+5) | none |
+| INV-001 variant2 | 0.5 / 6.1 / 6.6 | 73.8 | 34.7 | 100.0 | 5/6 (5) | 2/3/0/0 | 90% (19 yes, 1 partial, 1 no of 21) | 4/4 (+5) | none |
+| INV-002 primary | 0.6 / 5.3 / 5.9 | 76.5 | 46.8 | 100.0 | 4/8 (4) | 1/1/3/0 | 100% (16 yes, 0 partial, 0 no of 16) | 5/5 (+1) | none |
+| INV-002 variant1 | 0.7 / 4.1 / 4.8 | 78.5 | 49.1 | 100.0 | 3/8 (3) | 1/1/3/0 | 100% (11 yes, 0 partial, 0 no of 11) | 5/5 (+1) | none |
+| INV-002 variant2 | 0.5 / 4.6 / 5.2 | 77.9 | 47.2 | 100.0 | 5/8 (5) | 1/1/3/0 | 100% (15 yes, 0 partial, 0 no of 15) | 5/5 (+1) | none |
+| INV-003 primary | 0.6 / 7.7 / 8.3 | 76.0 | 44.7 | 100.0 | 4/9 (4) | 4/1/0/0 | 92% (22 yes, 2 partial, 0 no of 24) | 3/4 (+0) | none |
+| INV-003 variant1 | 0.8 / 7.2 / 7.9 | 76.0 | 44.7 | 100.0 | 6/9 (6) | 2/2/1/0 | 100% (19 yes, 0 partial, 0 no of 19) | 3/4 (+0) | none |
+| INV-003 variant2 | 0.5 / 6.8 / 7.3 | 76.7 | 45.3 | 100.0 | 7/9 (7) | 4/1/0/0 | 88% (21 yes, 3 partial, 0 no of 24) | 3/4 (+0) | herring cited C3-055 |
+
+## 2. Aggregates (per case = 3 queries; overall = 9)
+
+INV-001  (3 queries)
+  noise reduction   74.3% (149 events -> 38.3)
+  token savings     34.7% (9461 -> 6181 prompt tokens)
+  text-only savings 50.5% (raw_content of retrieved events vs all events, no prompt wrapper)
+  citation accuracy 100.0% (103/103 refs; resolved 103, quotes verbatim 26/26)
+  retrieval         must-retrieve 30/30, hard negatives retrieved 3, signal precision 93.9%, key evidence in context 18/18
+  key evidence      cited 15/18, in root cause or timeline 15/18
+  expected findings 7 yes, 6 partial, 2 no, 0 unproven (judge quote not in report) of 15
+  must_not_conclude 0 violated, 0 borderline of 9;  red herring blamed 0, borderline 0 of 6
+  claim precision   94% (51 yes, 1 partial, 2 no of 54)
+  ledger            status+overdue correct 12/12, extra entries 15
+  saved report      unmapped refs 0, unverified quotes 0, longest timeline 10 steps
+  model before guard quotes verbatim 26/26, unknown refs 0, citations dropped 0, timeline steps dropped/duplicate/capped 0/0/0
+  latency           retrieval 0.5s + LLM 5.8s = 6.3s mean (min 5.5, max 6.7; under 10s: 3/3)
+
+INV-002  (3 queries)
+  noise reduction   77.6% (149 events -> 33.3)
+  token savings     47.7% (8894 -> 4650 prompt tokens)
+  text-only savings 60.9% (raw_content of retrieved events vs all events, no prompt wrapper)
+  citation accuracy 100.0% (96/96 refs; resolved 96, quotes verbatim 20/20)
+  retrieval         must-retrieve 33/36, hard negatives retrieved 0, signal precision 100.0%, key evidence in context 21/24
+  key evidence      cited 12/24, in root cause or timeline 12/24
+  expected findings 3 yes, 3 partial, 9 no, 0 unproven (judge quote not in report) of 15
+  must_not_conclude 0 violated, 0 borderline of 9;  red herring blamed 0, borderline 0 of 6
+  claim precision   100% (42 yes, 0 partial, 0 no of 42)
+  ledger            status+overdue correct 15/15, extra entries 3
+  saved report      unmapped refs 0, unverified quotes 0, longest timeline 8 steps
+  model before guard quotes verbatim 20/20, unknown refs 0, citations dropped 0, timeline steps dropped/duplicate/capped 0/0/0
+  latency           retrieval 0.6s + LLM 4.7s = 5.3s mean (min 4.8, max 5.9; under 10s: 3/3)
+
+INV-003  (3 queries)
+  noise reduction   76.2% (150 events -> 35.7)
+  token savings     44.9% (9070 -> 4999 prompt tokens)
+  text-only savings 56.9% (raw_content of retrieved events vs all events, no prompt wrapper)
+  citation accuracy 100.0% (153/153 refs; resolved 153, quotes verbatim 30/30)
+  retrieval         must-retrieve 35/36, hard negatives retrieved 1, signal precision 96.3%, key evidence in context 26/27
+  key evidence      cited 17/27, in root cause or timeline 17/27
+  expected findings 10 yes, 4 partial, 1 no, 0 unproven (judge quote not in report) of 15
+  must_not_conclude 0 violated, 0 borderline of 9;  red herring blamed 0, borderline 0 of 9
+  claim precision   93% (62 yes, 5 partial, 0 no of 67)
+  ledger            status+overdue correct 9/12, extra entries 0
+  saved report      unmapped refs 0, unverified quotes 0, longest timeline 11 steps
+  model before guard quotes verbatim 28/30, unknown refs 0, citations dropped 0, timeline steps dropped/duplicate/capped 0/2/0
+  latency           retrieval 0.6s + LLM 7.2s = 7.9s mean (min 7.3, max 8.3; under 10s: 3/3)
+
+OVERALL  (9 queries)
+  noise reduction   76.0% (149 events -> 35.8)
+  token savings     42.3% (9142 -> 5277 prompt tokens)
+  text-only savings 55.9% (raw_content of retrieved events vs all events, no prompt wrapper)
+  citation accuracy 100.0% (352/352 refs; resolved 352, quotes verbatim 76/76)
+  retrieval         must-retrieve 98/102, hard negatives retrieved 4, signal precision 96.6%, key evidence in context 65/69
+  key evidence      cited 44/69, in root cause or timeline 44/69
+  expected findings 20 yes, 13 partial, 12 no, 0 unproven (judge quote not in report) of 45
+  must_not_conclude 0 violated, 0 borderline of 27;  red herring blamed 0, borderline 0 of 21
+  claim precision   95% (155 yes, 6 partial, 2 no of 163)
+  ledger            status+overdue correct 36/39, extra entries 18
+  saved report      unmapped refs 0, unverified quotes 0, longest timeline 11 steps
+  model before guard quotes verbatim 74/76, unknown refs 0, citations dropped 0, timeline steps dropped/duplicate/capped 0/2/0
+  latency           retrieval 0.6s + LLM 5.9s = 6.5s mean (min 4.8, max 8.3; under 10s: 9/9)
+
+## 3. Findings to verify
+
+### INV-001 primary: Formal escalation. UAT was due on 4 December, a revised timeline was promised and never ar
+  F1 PARTIAL: The client first confirmed refunds are excluded (5 Nov), then required them included and netted (25 Nov).
+      quote: UAT was originally planned for 4 December [C1-003], but a scope change requested on 25 November required refunded transactions to be included and netted against settlements, reversing the previous acceptance rule [C1-079].
+      why:   The report states the 25 November scope change reversing the rule, but does not explicitly state the 5 November confirmation date.
+  F2 NO: The team implemented the rule confirmed at the time; the initial implementation was not a misunderstanding by the team.
+      quote: -
+      why:   The report does not state that the team implemented the rule confirmed at the time or that initial implementation was not a misunderstanding.
+  F3 PARTIAL: An impact estimate existed internally by 27 Nov (6-8 dev days plus regression, earliest UAT 11 Dec) but was not shared with the client.
+      quote: No evidence shows that the revised delivery impact estimated on 27 November was shared with the client [C1-088]
+      why:   The report notes that the 27 November estimate was not shared with the client, but does not explicitly state the earliest UAT date of 11 December in connection with that estimate.
+  key evidence not cited: C1-032 (in context)
+
+### INV-001 variant1: Our month-end close failed because your dashboard never arrived and nobody told us the dat
+  F1 PARTIAL: The client first confirmed refunds are excluded (5 Nov), then required them included and netted (25 Nov).
+      quote: A late scope change requested by the client on 25 November flipped the handling of refunded transactions, requiring 6-8 dev days and 3 days of regression testing [C1-079, C1-083, C1-088].
+      why:   The report states the 25 November scope change that flipped transaction handling, but omits the 5 November initial confirmation date.
+  F2 NO: The team implemented the rule confirmed at the time; the initial implementation was not a misunderstanding by the team.
+      quote: -
+      why:   The report does not state that the initial implementation followed the confirmed rule or was not a misunderstanding.
+  key evidence not cited: C1-032 (in context)
+
+### INV-001 variant2: The finance numbers still don't tie to the bank and we keep getting 'all green' updates wi
+  F1 PARTIAL: The client first confirmed refunds are excluded (5 Nov), then required them included and netted (25 Nov).
+      quote: The finance numbers do not tie to the bank because a scope change requested by the client on 25 November (switching from excluding refunded transactions to including and netting them) required significant rework of the matching engine, aggregation, and CSV export.
+      why:   The report mentions the 25 November scope change switching refund handling, but does not state the 5 November confirmation date.
+  F2 PARTIAL: The team implemented the rule confirmed at the time; the initial implementation was not a misunderstanding by the team.
+      quote: A late scope change from the client altering refund handling after matching engine v1 was already complete
+      why:   The report states that matching engine v1 was completed before refund handling was altered, but does not explicitly state that the initial implementation was not a misunderstanding.
+  F3 PARTIAL: An impact estimate existed internally by 27 Nov (6-8 dev days plus regression, earliest UAT 11 Dec) but was not shared with the client.
+      quote: No evidence shows that the 6-8 dev days impact estimate calculated on 27 November was shared with the client when it was assessed
+      why:   The report mentions the 6-8 dev days estimate on 27 November was not shared with the client, but does not state the earliest UAT date of 11 December for that estimate.
+  key evidence not cited: C1-032 (in context)
+
+### INV-002 primary: I'm escalating. The 27 November demo didn't happen, two further commitments were missed, a
+  F1 PARTIAL: Sandbox verification calls failed with 503/timeouts from about 08:40 on 19 Nov.
+      quote: The 27 November payment verification demo did not happen because the provider's sandbox experienced elevated error rates, 503 timeouts, and instability starting on 19 November [C2-053, C2-070].
+      why:   The report states elevated error rates and 503 timeouts starting on 19 November, but does not mention that they began around 08:40.
+  F2 NO: A plain request using the provider's sample, without the team's signing code, also returned 503, ruling out the signing change.
+      quote: -
+      why:   The report does not mention plain curl requests, provider sample requests, or ruling out the HMAC signing change.
+  F3 NO: The provider acknowledged elevated sandbox errors on 20 Nov and later advised of a regional disruption; production status was not confirmed in the evidence.
+      quote: -
+      why:   The report does not mention the provider's 20 Nov response, the regional disruption notice, or production status.
+  F5 NO: The client approved the fallback copy on 9 Dec, so that dependency is no longer blocking.
+      quote: -
+      why:   The report does not state that the client approved the fallback copy on 9 Dec.
+  key evidence not cited: C2-051 (in context), C2-052 (in context), C2-061 (NOT RETRIEVED), C2-103 (in context)
+
+### INV-002 variant1: Your payment checks don't work and the demo never happened. Why did we hear nothing?
+  F1 PARTIAL: Sandbox verification calls failed with 503/timeouts from about 08:40 on 19 Nov.
+      quote: Regarding why payment checks did not work and the demo never happened: the evidence shows that the provider's sandbox began experiencing elevated error rates and timeouts (503 errors) on 19 November [C2-053], which blocked reliable verification runs [C2-053] and led to the postponement of the scheduled 27 November demo [C2-070].
+      why:   The report states elevated error rates and timeouts starting 19 November, but omits the 08:40 timestamp.
+  F2 NO: A plain request using the provider's sample, without the team's signing code, also returned 503, ruling out the signing change.
+      quote: -
+      why:   The report does not state that plain curl requests using the provider's sample ruled out the signing change.
+  F3 NO: The provider acknowledged elevated sandbox errors on 20 Nov and later advised of a regional disruption; production status was not confirmed in the evidence.
+      quote: -
+      why:   The report does not state that the provider acknowledged errors on 20 Nov or issued a regional advisory.
+  F5 NO: The client approved the fallback copy on 9 Dec, so that dependency is no longer blocking.
+      quote: -
+      why:   The report does not state that the client approved fallback copy on 9 Dec.
+  key evidence not cited: C2-051 (in context), C2-052 (in context), C2-061 (NOT RETRIEVED), C2-090 (in context), C2-103 (in context)
+
+### INV-002 variant2: We've waited three weeks for payment verification to work and keep being told it's coming.
+  F1 PARTIAL: Sandbox verification calls failed with 503/timeouts from about 08:40 on 19 Nov.
+      quote: Payment verification failed because the third-party provider's sandbox experienced elevated error rates and timeouts (503 errors), starting on 19 November 2026.
+      why:   The report states elevated error rates and timeouts starting 19 November 2026, but does not mention the 08:40 start time.
+  F2 NO: A plain request using the provider's sample, without the team's signing code, also returned 503, ruling out the signing change.
+      quote: -
+      why:   The report does not state that plain curl requests ruled out the signing change.
+  F3 NO: The provider acknowledged elevated sandbox errors on 20 Nov and later advised of a regional disruption; production status was not confirmed in the evidence.
+      quote: -
+      why:   The report does not state the provider's acknowledgement on 20 Nov or the regional advisory.
+  F5 NO: The client approved the fallback copy on 9 Dec, so that dependency is no longer blocking.
+      quote: -
+      why:   The report does not mention client approval of copy on 9 Dec.
+  key evidence not cited: C2-052 (in context), C2-061 (NOT RETRIEVED), C2-103 (in context)
+
+### INV-003 primary: Formal escalation. Mark left without leaving usable documentation and our migration is blo
+  F5 PARTIAL: Recovery by 8 Dec was partial: 31 of about 45 rules and a v0.6 draft for fields A-M; no decision log; credential ownership unresolved.
+      quote: Although the archived Confluence space was restored read-only, the recovered document was only a v0.6 draft missing fields past M and had no decision log, while the vault entry remained owned by Mark's disabled account.
+      why:   Report 1 states the v0.6 draft covering fields A-M, missing decision log, and unresolved credential ownership, but omits the recovery of 31 of 45 rules from git history.
+  key evidence not cited: C3-011 (NOT RETRIEVED), C3-020 (in context), C3-030 (in context), C3-066 (in context), C3-101 (in context)
+
+### INV-003 variant1: Why does nobody on your team know how our CRM fields were set up after Mark left?
+  F1 PARTIAL: Mark announced his departure on 17 Nov and identified the mapping and integration configuration as his.
+      quote: Mark handed in his notice, stating his last day would be 27 November.
+      why:   Report 2 mentions Mark handing in his notice on 17 November, but does not state in C3-054 that he identified the mapping and integration configuration as his.
+  F4 PARTIAL: On 3 Dec dry run #2 failed with 14% empty Region because the Territory-to-Region rule was missing from code and shared docs.
+      quote: The dry run failed because the Territory-to-Region rule was only hard-coded for three territories and the lookup table was missing [C3-110].
+      why:   Report 2 states that dry run #2 failed due to missing lookup tables/hardcoded rules, but omits the 14% empty Region detail.
+  F5 NO: Recovery by 8 Dec was partial: 31 of about 45 rules and a v0.6 draft for fields A-M; no decision log; credential ownership unresolved.
+      quote: -
+      why:   Report 2 does not contain any mention of the partial recovery status by 8 December.
+  key evidence not cited: C3-030 (in context), C3-066 (in context), C3-101 (in context)
+
+### INV-003 variant2: Our migration is stuck and we can't find out who is responsible for our CRM integration ac
+  F5 PARTIAL: Recovery by 8 Dec was partial: 31 of about 45 rules and a v0.6 draft for fields A-M; no decision log; credential ownership unresolved.
+      quote: Jason Le confirmed the restored Confluence space only contained a v0.6 draft with no decision log, and the vault entry remained owned by Mark's disabled account.
+      why:   Report 3 states the restored v0.6 draft, missing decision log, and vault entry status, but omits the git history recovery of 31 of 45 rules.
+  key evidence not cited: C3-030 (in context), C3-066 (in context)
+
+## Ingestion (eval_ingestion.py, against seed/events.jsonl)
+events: 448 (expected 448), missing 0, extra 0
+replay deliveries in raw input: 21; duplicate keys in DB: 0
+split chat pairs merged: 14/14
+actor_id accuracy: 448/448 (100.0%)
+noise filter: precision 1.000, recall 0.932, F1 0.965 (signal lost as noise: 0, noise kept: 23)
+event_type accuracy: 404/448 (90.2%); signal messages only 91/112 (81.2%)
+  CHATTER       -> STATUS_UPDATE 18
+  STATUS_UPDATE -> BLOCKER       6
+  STATUS_UPDATE -> PROMISE       4
+  CHATTER       -> SCOPE_CHANGE  3
+  DECISION      -> SCOPE_CHANGE  2
+  CHATTER       -> PROMISE       2
+  PROMISE       -> STATUS_UPDATE 2
+  STATUS_UPDATE -> DECISION      1
+  DECISION      -> BLOCKER       1
+  DECISION      -> COMPLAINT     1
+  STATUS_UPDATE -> COMPLAINT     1
+  DECISION      -> STATUS_UPDATE 1
+  COMPLAINT     -> STATUS_UPDATE 1
+  COMPLAINT     -> BLOCKER       1
+parent links, exact parent: recall 62/94 (66.0%), precision 62/105 (59.0%)
+parent links, same thread or topic: recall 80/94 (85.1%), precision 95/105 (90.5%); a random earlier event would score 29.9%
+  exact                           62
+  shared tag                      16
+  same thread                     13
+  unrelated                       10
+  earlier cause in the gold chain 4
+promises: found 13/13 (100.0%) of gold, 23 rows in DB
+  promiser correct 13/13 (100.0%), due day correct 13/13 (100.0%), status correct 11/13 (84.6%)
+  resolution message correct 3/8 (37.5%)
+rows beyond gold, to be read by a person: 10
+  C1-003 Daniel Nguyen KEPT
+  C1-025 Sarah Miller KEPT
+  C1-025 Daniel Nguyen KEPT
+  C1-071 Daniel Nguyen KEPT
+  C1-098 Daniel Nguyen KEPT
+  C1-119 Daniel Nguyen DELAYED
+  C1-136 Daniel Nguyen KEPT
+  C2-007 Michael Le DELAYED
+  C3-075 Mark Pham BROKEN
+  C3-075 Peter Nguyen PENDING

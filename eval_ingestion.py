@@ -62,7 +62,9 @@ def main() -> None:
     print(f"noise filter: precision {precision:.3f}, recall {recall:.3f}, "
           f"F1 {2 * precision * recall / (precision + recall or 1):.3f} (signal lost as noise: {fp}, noise kept: {fn})")
 
-    print(f"event_type accuracy: {pct(sum(got[k][2] == gold[k]['event_type'] for k in both), len(both))}")
+    signal = [k for k in both if not gold[k]["is_noise"]]  # three quarters is CHATTER, which lifts the overall number
+    print(f"event_type accuracy: {pct(sum(got[k][2] == gold[k]['event_type'] for k in both), len(both))}; signal messages "
+          f"only {pct(sum(got[k][2] == gold[k]['event_type'] for k in signal), len(signal))}")
     confusion = Counter((gold[k]["event_type"], got[k][2]) for k in both if got[k][2] != gold[k]["event_type"])
     for (want, have), n in confusion.most_common():
         print(f"  {want:13s} -> {have:13s} {n}")

@@ -4,8 +4,9 @@ python eval_investigation.py             # 9 investigations + judge, saved to ev
 python eval_investigation.py --resume    # only what eval_runs.json is still missing (after a failed run)
 python eval_investigation.py --rescore   # re-print the tables from eval_runs.json, no model calls
 The escalations rows the runs insert are deleted again. investigator.py never sees the labels or the judge.
-Reports are written by the chain in llm.py; set INVESTIGATOR_MODEL to one model to measure it. The judge is Gemini (env JUDGE_MODEL), a different model family from the writer:
-it receives the reports, the checks and the benchmark messages, so run it on synthetic data only. One call per case,
+Reports are written by the chain in llm.py; set INVESTIGATOR_MODEL to one model to measure it. The judge is Gemini (env
+JUDGE_MODEL), the same family as the first writer, so read its verdicts as possibly lenient (docs/EVALUATION.md).
+It receives the reports, the checks and the benchmark messages, so run it on synthetic data only. One call per case,
 cached in .extract_cache/, so scoring the same reports again costs no quota (free tier: about 20 calls a day).
 """
 from __future__ import annotations
@@ -236,7 +237,7 @@ def run_all(truth: dict, raw_by_fixture: dict[str, str], fixtures: dict[str, str
         case = [r for r in runs if r["project_code"] == code]
         if case and any(r.get("judge") != JUDGE_MODEL or "claims" not in r for r in case):
             if not JUDGE_MODEL.startswith("gemini"):
-                sys.exit("JUDGE_MODEL must be a Gemini model: a local one would silently truncate this prompt")
+                sys.exit("JUDGE_MODEL must be a Gemini model; the reports written so far are saved")
             print(f"judging {code} ({len(case)} reports, one call) ...", flush=True)
             with connect() as conn:
                 evidence = evidence_text(conn, code, case[0].get("reference_date") or dates[code])
@@ -320,7 +321,7 @@ def flags(s: dict) -> str:
 def print_report(runs: list[dict], truth: dict, fixtures: dict[str, str]) -> None:
     scores = [score(r, truth[r["project_code"]], fixtures) for r in runs]
     print("\n## 1. Per query")
-    print("| Query | Retrieval / LLM (of which model load) / total s | Noise red. % | Token sav. % | Citation acc. % | Key evidence cited "
+    print("| Query | Retrieval / LLM / total s | Noise red. % | Token sav. % | Citation acc. % | Key evidence cited "
           "(causal) | Findings Y/P/N/unproven | Claims supported | Ledger | must_not / red_herring |")
     print("|---|---|---|---|---|---|---|---|---|---|")
     for s in scores:
@@ -409,7 +410,8 @@ def main() -> None:
     runs = (json.loads(RUNS.read_text(encoding="utf-8")) if args.rescore
             else run_all(truth, raw_by_fixture, fixtures, args.resume))
     writers = sorted({str(r['report']['meta']['model']) for r in runs})  # more than one: the fallback chain was used
-    print(f"\ninvestigator {', '.join(writers)}, judge {JUDGE_MODEL}")
+    judges = sorted({str(r.get('judge')) for r in runs})
+    print(f"\ninvestigator {', '.join(writers)}, judge {', '.join(judges)}")
     print_report(runs, truth, fixtures)
     print("\n## Ingestion (eval_ingestion.py, against seed/events.jsonl)")
     eval_ingestion.main()
