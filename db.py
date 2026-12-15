@@ -1,12 +1,15 @@
 """Shared .env loading and DB connection."""
+import os
 from pathlib import Path
 import psycopg
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "investigator_test_data_v2" / "investigator_test_data_v2"
+_file = ROOT / ".env"  # a host has no .env file: its settings are real environment variables, which win
 ENV = {k.strip(): v.strip().strip("\"'") for k, v in
-       (line.split("=", 1) for line in (ROOT / ".env").read_text(encoding="utf-8-sig").splitlines()
+       (line.split("=", 1) for line in (_file.read_text(encoding="utf-8-sig").splitlines() if _file.exists() else [])
         if "=" in line and not line.lstrip().startswith("#"))}
+ENV.update(os.environ)
 
 
 def connect():

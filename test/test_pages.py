@@ -23,16 +23,16 @@ BROWSERS = ("C:/Program Files/Google/Chrome/Application/chrome.exe",
 # route -> (the one visible page, texts that must be on it)
 ROUTES = {
     "": ("dashboard", ["Finora", "Northstar", "PayNova", "Unresolved issues"]),
-    "p/INV-001/overview": ("overview", ["Total events", "Open promises on record", "Latest reported blockers", "Outstanding commitments", "AI-written", "From records"]),
+    "p/INV-001/overview": ("overview", ["Our overdue promises", "Next promised date", "Why it happened", "Communication gaps", "AI-written", "Full report"]),
     "p/INV-001/timeline": ("timeline", ["Message ID", "Person", "To (included)", "Daniel Nguyen"]),
-    "p/INV-001/evidence": ("evidence", ["Messages the report cites", "Noise filtered by source"]),
+    "p/INV-001/evidence": ("evidence", ["Messages the report cites", "Read by the AI but not cited", "Noise filtered by source"]),
     "p/INV-001/findings": ("findings", ["Status shown by", "Overdue", "Communication gaps"]),
     "p/INV-001/case": ("case", ["Client complaint", "Investigate"]),
     "p/INV-001/report": ("report", ["1. What happened", "Open promises on record", "2. Who was involved", "7. Next actions"]),
     "p/INV-001/ask": ("ask", ["Who promised to resolve the issue?", "Which actions are still pending?"]),
     "p/INV-001/sources": ("sources", ["Noise (filtered out)", "Latest message"]),
     "p/INV-002/findings": ("findings", ["Commitments", "Completed", "Status shown by"]),
-    "settings": ("settings", ["Report model", "Embedding model"]),
+    "settings": ("missing", ["Nothing at", "Back to the dashboard"]),  # hidden
     "p/NOPE/overview": ("missing", ["Nothing at", "Back to the dashboard"]),
     "p/INV-001/nope": ("missing", ["Back to the dashboard"]),
 }
@@ -103,6 +103,19 @@ def test_promises_show_before_the_report():
         assert text in shown, (text, shown[:600])
 
 
+def test_locked_app_shows_only_the_login_page():
+    exe = browser()
+    if not exe:
+        print("skipped: no Chrome or Edge found")
+        return
+    with server("open sesame") as call, tempfile.TemporaryDirectory() as profile:
+        for route in ("", "p/INV-001/report"):
+            shown = visible_pages(dump(exe, profile, f"http://127.0.0.1:{call.port}/#/{route}"))
+            assert list(shown) == ["login"], (route, list(shown))
+            assert "Access code" in shown["login"] and "Sign in" in shown["login"]
+            assert "Finora" not in shown["login"]
+
+
 def test_every_page_renders():
     exe = browser()
     if not exe:
@@ -116,10 +129,11 @@ def test_every_page_renders():
             assert list(shown) == [page], (route, list(shown))
             for text in texts:
                 assert text in shown[page], (route, text, shown[page][:400])
+            assert "http://" not in shown[page], (route, "a link is shown as its address")
             assert "Loading…" not in shown[page], (route, "still loading")
 
 
 if __name__ == "__main__":
-    for check in (test_every_page_renders, test_promises_show_before_the_report):
+    for check in (test_every_page_renders, test_locked_app_shows_only_the_login_page, test_promises_show_before_the_report):
         check()
         print(f"ok {check.__name__}")

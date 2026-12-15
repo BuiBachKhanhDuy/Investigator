@@ -6,8 +6,13 @@ Stdlib HTTP only, served to this computer only. Writer models: llm.py; embedding
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
+import os
+import secrets
 import threading
+import time
 import traceback
 import uuid
 from datetime import date, datetime, timezone
@@ -17,7 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 import embed as embedder
 from db import DATA, ENV, ROOT, connect
 from ingest import parse_ts
-from investigator import ask as ask_project, investigate, is_overdue, open_promises, reference_time
+from investigator import ALIAS, ask as ask_project, investigate, is_overdue, open_promises, reference_time
 from llm import CHAIN, KEYS, provider
 
 INDEX = ROOT / "web" / "index.html"
@@ -27,12 +32,32 @@ PROMISE_STATUSES = ("PENDING", "KEPT", "DELAYED", "BROKEN", "CANCELLED")
 MIGRATION = "ALTER TABLE commitments ADD COLUMN IF NOT EXISTS review JSONB"  # for databases made before reviews
 MAX_BODY = 256 * 1024  # far above the longest field, a 4,000-character complaint
 BUSY = threading.Lock()  # one GPU and a per-minute token quota: one model job at a time
+ACCESS_CODE = os.environ.get("ACCESS_CODE") or ENV.get("ACCESS_CODE", "")  # empty: no login, for use on this computer only
+SESSION_KEY = secrets.token_bytes(32)  # new at every start, so a restart signs everyone out and a cookie cannot be used to guess the code
+SESSION_SECONDS = 12 * 3600
+FAILS: list[float] = []  # when wrong codes were entered in the last minute
 
 
 class HttpError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
         self.status = status
+
+
+def session_token(now: float | None = None) -> str:
+    stamp = str(int(time.time() if now is None else now))
+    return f"{stamp}.{hmac.new(SESSION_KEY, stamp.encode(), hashlib.sha256).hexdigest()}"
+
+
+def signed_in(cookie_header: str) -> bool:
+    """True when the Cookie header carries a session this server issued less than SESSION_SECONDS ago."""
+    for part in cookie_header.split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == "session":
+            stamp, _, mac = value.partition(".")
+            right = hmac.new(SESSION_KEY, stamp.encode(), hashlib.sha256).hexdigest()
+            return stamp.isdigit() and hmac.compare_digest(mac.encode(), right.encode()) and time.time() - int(stamp) < SESSION_SECONDS
+    return False
 
 
 def scenarios() -> list[dict]:
@@ -60,6 +85,13 @@ def stored_report(conn, project_code: str) -> dict:
               for r in conn.execute(
                   "SELECT e.id::text, e.occurred_at, e.source_channel, a.full_name, e.summary, a.role FROM events e "
                   "LEFT JOIN actors a ON a.id = e.actor_id WHERE e.id = ANY(%s::uuid[])", (cited,))}
+    unused = None  # reports made before the list was saved: not the same as nothing left out
+    if "retrieved" in report:
+        unused = [{"id": r[0], "occurred_at": r[1].isoformat(), "source_channel": r[2], "actor_name": r[3], "summary": r[4]}
+                  for r in conn.execute(
+                      "SELECT e.id::text, e.occurred_at, e.source_channel, a.full_name, e.summary FROM events e "
+                      "LEFT JOIN actors a ON a.id = e.actor_id WHERE e.id = ANY(%s::uuid[]) ORDER BY e.occurred_at, e.id",
+                      (list(set(report.pop("retrieved")) - set(cited)),))]
     as_of = reference_time((row[3] or {}).get("reference_date"))[1]  # the same messages the report's counts cover
     channels = [{"channel": c, "total": total, "noise": noise} for c, total, noise in conn.execute(
         "SELECT source_channel, count(*), count(*) FILTER (WHERE is_noise) FROM events WHERE project_id = %s "
@@ -68,10 +100,13 @@ def stored_report(conn, project_code: str) -> dict:
     report["open_promises"] = open_promises(report.get("promises_ledger", []))
     if workflow.get("edit"):  # the stored AI text stays as written; every reader gets the person's correction
         report["root_cause"].update(summary=workflow["edit"]["summary"], edited_by=workflow["edit"]["by"])
+        if "gaps" in workflow["edit"]:
+            report["root_cause"]["communication_gaps"] = workflow["edit"]["gaps"]
     return {"status": row[8], "workflow": workflow, "gate": promise_gate(conn, row[7], report, row[1]), "team": project_team(conn, row[7]),
             "id": row[0], "created_at": row[1].isoformat(), "project_code": project_code, "complaint_text": row[2],
             "reference_date": (row[3] or {}).get("reference_date"), "total_events_in_project": row[4],
-            "filtered_events_count": row[5], "report": report, "events": events, "channels": channels}
+            "filtered_events_count": row[5], "report": report, "events": events, "unused": unused,
+            "channels": channels}
 
 
 def project_team(conn, project_id) -> list[dict]:
@@ -93,8 +128,16 @@ def promise_gate(conn, project_id, report: dict, made: datetime) -> dict:
     return {"unchecked": unchecked, "stale": stale}
 
 
+def gap_lines(value) -> list[str]:
+    """A person's corrected communication gaps: up to 8 short texts; an empty list means the AI named none."""
+    if not (isinstance(value, list) and len(value) <= 8 and all(
+            isinstance(x, str) and len(x) <= 1000 and "\x00" not in x for x in value)):
+        raise HttpError(400, "gaps must be a list of at most 8 texts")
+    return [x.strip() for x in value if x.strip()]
+
+
 def update_workflow(conn, body: dict) -> dict:
-    """One human step on a saved escalation: approve (or reject, edit) -> assign -> resolve -> close, or reopen."""
+    """One human step on a saved escalation: approve (or edit first) -> assign -> resolve -> close, or reopen."""
     action = text_field(body, "action", 20)
     try:
         key = uuid.UUID(text_field(body, "id", 40))
@@ -108,16 +151,16 @@ def update_workflow(conn, body: dict) -> dict:
     status, flow = row[0], row[1] or {}
     active = status in ("OPEN", "INVESTIGATING")
     unapproved = active and not flow.get("approved_at")
-    allowed = {"approve": unapproved, "reject": unapproved, "edit": unapproved,
+    allowed = {"approve": unapproved, "edit": unapproved,
                "assign": active and bool(flow.get("approved_at")), "resolve": active and bool(flow.get("owner")),
-               "close": status == "RESOLVED", "reopen": status in ("RESOLVED", "CLOSED")}
+               "close": status == "RESOLVED", "reopen": not unapproved}
     if not allowed.get(action):
         raise HttpError(409, f"cannot {action} this case now; reload to see where it is")
     now = datetime.now(timezone.utc).isoformat()
     entry = {"action": action, "at": now}
     if action in ("approve", "assign") and promise_gate(conn, row[2], row[3], row[4])["stale"]:
         raise HttpError(409, "promise records changed after this report; investigate again")
-    if action in ("approve", "reject", "edit"):
+    if action in ("approve", "edit"):
         entry["by"] = text_field(body, "reviewer", 100)  # self-declared: the app has no login
     if action == "approve":
         if body.get("checks") != list(CHECKS):
@@ -125,13 +168,14 @@ def update_workflow(conn, body: dict) -> dict:
         if promise_gate(conn, row[2], row[3], row[4])["unchecked"]:
             raise HttpError(409, "check this report's promises on the Findings page first")
         flow.update(approved_at=now, approved_by=entry["by"])
-        flow.pop("rejected", None)
-    elif action == "reject":
-        entry["reason"] = text_field(body, "reason", 2000)
-        flow["rejected"] = {"by": entry["by"], "at": now, "reason": entry["reason"]}
     elif action == "edit":
-        flow["edit"] = {"by": entry["by"], "at": now, "summary": text_field(body, "summary", 4000)}
-        flow.pop("rejected", None)
+        edit = {"by": entry["by"], "at": now, "summary": text_field(body, "summary", 4000)}
+        if body.get("gaps") is not None:  # absent: the AI's gaps stay
+            edit["gaps"] = gap_lines(body["gaps"])
+        unknown = set(ALIAS.findall(" ".join([edit["summary"], *edit.get("gaps", [])]))) - row[3].get("alias_map", {}).keys()
+        if unknown:  # a correction may only point at messages the report already carries
+            raise HttpError(400, f"unknown source {', '.join(sorted(unknown))}: use only sources the report cites")
+        flow["edit"] = edit
     elif action == "assign":
         owner = text_field(body, "owner", 100)
         if owner not in [person["name"] for person in project_team(conn, row[2])]:
@@ -327,12 +371,7 @@ def overview(conn, code: str) -> dict:
     except HttpError:
         report = None  # no investigation yet: say so rather than invent a summary
     root = report and report["report"].get("root_cause")
-    # newest blockers as recorded; the data does not say whether one was cleared since
-    blockers = [{"id": r[0], "occurred_at": r[1].isoformat(), "summary": r[2], "actor_name": r[3]} for r in conn.execute(
-        "SELECT e.id::text, e.occurred_at, e.summary, a.full_name FROM events e LEFT JOIN actors a ON a.id = e.actor_id "
-        "WHERE e.project_id = %s AND e.event_type = 'BLOCKER' AND NOT e.is_noise ORDER BY e.occurred_at DESC LIMIT 5",
-        (project_id,))]
-    return {"project_code": code, "blockers": blockers, "project_name": name, "client_name": client, "status": status,
+    return {"project_code": code, "project_name": name, "client_name": client, "status": status,
             "as_of": data_until(conn, project_id).isoformat(),
             "metrics": {"total_events": events, "signal_events": signal, "total_commitments": len(items),
                         "overdue_commitments": sum(c["status"] == "Overdue" and c["side"] == "team" for c in items),
@@ -427,7 +466,7 @@ def settings() -> dict:
         provider(model) != "cloudflare" or bool(ENV.get("CLOUDFLARE_ACCOUNT_ID")))
     listed = lambda models: [{"model": m, "engine": provider(m), "ready": ready(m)} for m in models]
     return {"investigator_models": listed(CHAIN), "embedding_models": listed(embedder.MODELS),
-            "database": f"{ENV['DB_NAME']} on {ENV['DB_HOST']}", "model_job_running": BUSY.locked()}
+            "database": ENV["DB_NAME"], "model_job_running": BUSY.locked()}
 
 
 def timeline(conn, code: str, query: dict) -> dict:
@@ -478,7 +517,8 @@ PROJECT_VIEWS = {"overview": overview, "timeline": timeline, "commitments": comm
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send(self, status: int, body, content_type: str = "application/json", download: str | None = None) -> None:
+    def send(self, status: int, body, content_type: str = "application/json", download: str | None = None,
+             cookie: str | None = None) -> None:
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
@@ -486,15 +526,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         if download:
             self.send_header("Content-Disposition", download)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
 
     def handle_safely(self, action) -> None:
         try:
-            # the server has no login: refuse other Host names (DNS rebinding)
-            if self.headers.get("Host", "").rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
+            # without a login code only this computer may use it: refuse other Host names (DNS rebinding)
+            if not ACCESS_CODE and self.headers.get("Host", "").rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
                 raise HttpError(403, "local access only")
+            # the page itself carries no data, so it is served to everyone; every other path needs the code
+            if ACCESS_CODE and urlsplit(self.path).path not in ("/", "/api/login") and not signed_in(self.headers.get("Cookie", "")):
+                raise HttpError(401, "login required")
             action()
         except HttpError as err:
             self.send(err.status, {"error": str(err)})
@@ -554,7 +599,25 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, "body must be a JSON object")
         return body
 
+    def login(self) -> None:
+        code = text_field(self.body(), "code", 200)
+        if not ACCESS_CODE:  # no login is set up: nothing to enter
+            return self.send(200, {"ok": True})
+        now = time.time()
+        FAILS[:] = [t for t in FAILS if now - t < 60]
+        # shortcut: counted for everyone, not per address (behind a proxy every address is the proxy's); wrong codes from one
+        # person can lock the others out for a minute. Upgrade to per-address when a real client address is available.
+        if len(FAILS) >= 10:
+            raise HttpError(429, "too many wrong codes; wait a minute")
+        if not hmac.compare_digest(code.encode(), ACCESS_CODE.encode()):
+            FAILS.append(now)
+            raise HttpError(401, "wrong code")
+        secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+        self.send(200, {"ok": True}, cookie=f"session={session_token()}; Max-Age={SESSION_SECONDS}; Path=/; HttpOnly; SameSite=Strict{secure}")
+
     def post(self) -> None:
+        if self.path == "/api/login":
+            return self.login()
         human = {"/api/workflow": update_workflow, "/api/commitments/review": review_commitment,
                  "/api/commitments/add": add_commitment}
         if self.path in human:  # no model involved, so it does not wait for BUSY
@@ -617,12 +680,17 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8000)))
+    parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))  # a host sets HOST=0.0.0.0
     args = parser.parse_args()
     with connect() as conn:
         conn.execute(MIGRATION)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"The Investigator: http://127.0.0.1:{args.port}  (Ctrl+C to stop)")
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"The Investigator: http://{args.host}:{args.port}  (Ctrl+C to stop)")
+    if args.host != "127.0.0.1" and not ACCESS_CODE:
+        raise SystemExit("Refusing to listen beyond this computer without ACCESS_CODE.")
+    if not ACCESS_CODE:
+        print("No ACCESS_CODE set: there is no login. Use only on this computer.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

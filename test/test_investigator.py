@@ -128,6 +128,21 @@ def test_guard_marks_commitment_steps_with_the_record():
     assert report["causal_timeline"][0]["occurred_at"].startswith("2030-01-07")
 
 
+def test_guard_does_not_date_a_miss_on_the_day_of_the_promise():
+    def told(status, said, role="cause"):
+        promise = {**tracker("2030-01-08", status), "actor_name": "Jason", "summary": f"Commitment ({status}): send plan",
+                   "promised_at": datetime(2030, 1, 7, tzinfo=timezone.utc)}
+        report, log = guard_report(guarded(causal_timeline=[{**step("E1"), "summary": said, "role_in_chain": role}],
+                                           evidence_citations=[]), [promise])
+        saved = report["causal_timeline"][0]
+        return saved["role_in_chain"], saved["summary"].split(" (promise")[0], log["redated_steps"]
+    fixed = ("Promise made", "Jason promised: send plan", 1)
+    assert told("BROKEN", "Jason failed to send the plan by the due date.") == fixed
+    assert told("DELAYED", "Jason agreed to send the plan.", "Broken Commitment") == fixed
+    assert told("BROKEN", "Jason agreed to send the plan.") == ("cause", "Jason agreed to send the plan.", 0)
+    assert told("PENDING", "Jason said 4 January was missed.")[2] == 0, "the message can report an earlier miss"
+
+
 def test_open_promises():
     promise = lambda due, **o: {"due_date": due, "status": "PENDING", "overdue": False, "side": "team", **o}
     ledger = [promise("2030-02-01"), promise("2030-01-01"), promise(None), promise("2030-01-02", side="client"),

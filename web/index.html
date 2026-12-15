@@ -33,6 +33,8 @@
   .banner { background:var(--amber-bg); color:var(--amber); border-radius:4px; padding:6px 12px; margin-bottom:10px; }
 
   .app { display:grid; grid-template-columns:220px minmax(0,1fr); min-height:calc(100vh - 48px); }
+  .app.locked { grid-template-columns:minmax(0,1fr); }
+  .app.locked main { max-width:420px; margin:40px auto; }
   nav { background:var(--sheet); border-right:1px solid var(--line); padding:8px 0; }
   nav h2 { padding:12px 16px 4px; margin:0; font-size:12px; color:var(--soft); text-transform:uppercase; letter-spacing:.04em; }
   nav a { display:block; padding:7px 16px 7px 13px; color:var(--ink); text-decoration:none; border-left:3px solid transparent; }
@@ -195,6 +197,15 @@
   <section class="page" data-page="ask" hidden><h1 tabindex="-1">Ask Investigator</h1><div id="b-ask"></div></section>
   <section class="page" data-page="sources" hidden><h1 tabindex="-1">Data sources</h1><div id="b-sources"></div></section>
   <section class="page" data-page="settings" hidden><h1 tabindex="-1">Settings</h1><div id="b-settings"></div></section>
+  <section class="page" data-page="login" hidden>
+    <h1 tabindex="-1">Sign in</h1>
+    <form class="panel" id="login">
+      <p class="muted">Enter the access code to use The Investigator.</p>
+      <label>Access code<input id="code" type="password" autocomplete="current-password" required maxlength="200"></label>
+      <p class="error" id="login-error" role="alert" hidden></p>
+      <div class="row"><button class="primary" type="submit">Sign in</button></div>
+    </form>
+  </section>
   <section class="page" data-page="missing" hidden><h1 tabindex="-1">Not found</h1><div id="b-missing"></div></section>
 </main>
 </div>
@@ -222,17 +233,25 @@ const day = iso => iso ? dayFormat.format(new Date(iso.slice(0, 10))) : "—";
 const when = iso => iso ? `${day(iso)}, ${iso.slice(11, 16)}` : "—";
 const words = code => code ? code[0] + code.slice(1).toLowerCase().replaceAll("_", " ") : "—";
 const state = { projects: [], reports: {}, code: null, data: null, page: "dashboard", running: false, load: 0,
-  loaded: Promise.resolve(), cfilter: "All", bad: "" };
+  loaded: Promise.resolve(), cfilter: "All", bad: "", locked: false };
 const proj = code => state.projects.find(p => p.project_code === code);
 
 async function api(url, options) {
   const response = await fetch(url, options);
   const body = await response.json();
+  if (response.status === 401) showLogin();
   if (!response.ok) throw Object.assign(new Error(body.error), { status: response.status });
   return body;
 }
 const post = body => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-function showError(message) { $("error").textContent = message || ""; $("error").hidden = !message; }
+function showError(message) { if (state.locked) return; $("error").textContent = message || ""; $("error").hidden = !message; }
+function showLogin() {
+  state.locked = true;
+  document.querySelectorAll("section[data-page]").forEach(s => { s.hidden = s.dataset.page !== "login"; });
+  $("nav").hidden = $("projbar").hidden = $("error").hidden = true;
+  document.querySelector(".app").classList.add("locked");
+  $("code").focus();
+}
 
 /* ---------- evidence refs ---------- */
 function badge(alias, map = state.data?.report.alias_map || {}) {
@@ -420,7 +439,7 @@ function caseStep(data) {
 }
 const STATUS = ["", "Not investigated", "Needs check", "Needs owner", "In progress", "Closed"];
 const statusLabel = data => data && data.status === "RESOLVED" ? "Resolved"
-  : caseStep(data) === 2 && data.workflow.rejected ? "Rejected" : STATUS[caseStep(data)];
+  : STATUS[caseStep(data)];
 // a report counts as checked only while the promises it was built on stay unchanged
 const checkedReport = d => Boolean(d.workflow.approved_at) && !d.gate.stale;
 const draftLine = d => checkedReport(d) ? null : el("p", { className: "trust warn" }, d.gate.stale
@@ -478,9 +497,12 @@ async function act(action, extra = {}) {
 function renderAction(data) {
   const button = (label, onclick, primary) => el("button", { className: primary ? "primary" : "", onclick }, label);
   const step = caseStep(data), flow = data.workflow;
+  const reopen = el("details", {}, el("summary", {}, "Found a mistake?"),
+    note("Reopening removes the approval and the owner, so the report can be corrected and checked again."),
+    button("Reopen the check", () => act("reopen")));
   let body;
   if (step === 2) {
-    const v = verification(data.report), { unchecked, stale } = data.gate, rejected = flow.rejected;
+    const v = verification(data.report), { unchecked, stale } = data.gate;
     const approve = button("Approve report", () => act("approve", { reviewer: reviewer(),
       checks: ["cause", "promises", "issues", "actions"] }), true);
     const ready = () => { approve.disabled = stale || unchecked > 0 || !reviewer() ||
@@ -493,22 +515,23 @@ function renderAction(data) {
           : "Next actions (section 7) are usable, and I checked the citations that failed"]
         .map(text => el("label", {}, el("input", { type: "checkbox" }), text)));
     const summary = el("textarea", { maxLength: 4000, value: data.report.root_cause.summary });
-    const reason = el("input", { maxLength: 2000, placeholder: "What is wrong?" });
+    const gaps = el("textarea", { maxLength: 4000, value: (data.report.root_cause.communication_gaps || []).join("\n") });
     const named = (action, extra) => reviewer() ? act(action, { reviewer: reviewer(), ...extra })
       : showError("Type your name first.");
     ready();
     body = [el("h2", {}, "Next: check the AI report"),
-      rejected ? el("p", { className: "trust warn" }, `Rejected by ${rejected.by}: ${rejected.reason}`) : null,
       stale ? draftLine(data) : null,
       unchecked ? el("p", { className: "trust warn" }, `${unchecked} promise(s) in this report not checked yet. `,
         link(`#/p/${data.project_code}/findings`, "Check them first")) : null,
       link(`#/p/${data.project_code}/report`, "Read the full report"),
+      data.unused && data.unused.length ? el("p", {}, link(`#/p/${data.project_code}/evidence`,
+        `See ${data.unused.length} messages the AI read but did not cite`)) : null,
       el("div", { className: "row" }, reviewerField(ready)), checks, approve,
       el("details", {}, el("summary", {}, "Something is wrong"),
+        note("Wrong promise: correct it on the Findings page, then investigate again."),
         el("label", {}, "Correct the conclusion", summary),
-        button("Save correction", () => named("edit", { summary: summary.value })),
-        el("div", { className: "row" }, el("label", {}, "Or reject the report", reason),
-          button("Reject", () => named("reject", { reason: reason.value }))))];
+        el("label", {}, "Correct the communication gaps (one per line)", gaps),
+        button("Save correction", () => named("edit", { summary: summary.value, gaps: gaps.value.split("\n") })))];
   } else if (step === 3) {
     const lead = suggested(data.team)[0];
     const owner = el("select", {}, data.team.map(t => el("option", { value: t.name }, `${t.name} (${roles[t.role] || t.role})`)));
@@ -516,7 +539,7 @@ function renderAction(data) {
     const noteInput = el("input", { maxLength: 2000, placeholder: "e.g. Reply to the client by end of day" });
     body = [el("h2", {}, "Next: hand off to an owner"), data.gate.stale ? draftLine(data) : null, el("div", { className: "row" },
       el("label", {}, "Owner", owner), el("label", {}, "Note (optional)", noteInput),
-      button("Assign", () => act("assign", { owner: owner.value, note: noteInput.value }), true))];
+      button("Assign", () => act("assign", { owner: owner.value, note: noteInput.value }), true)), reopen];
   } else if (data.status === "INVESTIGATING" || data.status === "OPEN") {
     const copy = button("Copy hand-off note", async () => {
       try { await navigator.clipboard.writeText(handoffText(data)); copy.textContent = "Copied"; }
@@ -524,15 +547,15 @@ function renderAction(data) {
     });
     body = [el("h2", {}, `With ${flow.owner}`), flow.note ? el("p", {}, flow.note) : null,
       el("p", { className: "muted" }, "Nothing is sent automatically. Copy the note into chat or email."),
-      el("div", { className: "row" }, copy, button("Mark resolved", () => act("resolve"), true))];
+      el("div", { className: "row" }, copy, button("Mark resolved", () => act("resolve"), true)), reopen];
   } else {
     body = [el("h2", {}, data.status === "CLOSED" ? "Case closed" : "Resolved: confirm with the client, then close"),
       el("div", { className: "row" }, button("Reopen", () => act("reopen")),
         data.status === "RESOLVED" ? button("Close case", () => act("close"), true) : null)];
   }
-  const done = { reject: "Rejected", edit: "Conclusion corrected", approve: "Report approved", assign: "Assigned", resolve: "Resolved", close: "Closed", reopen: "Reopened" };
+  const done = { edit: "Conclusion corrected", approve: "Report approved", assign: "Assigned", resolve: "Resolved", close: "Closed", reopen: "Reopened" };
   $("action").replaceChildren(...[...body, flow.history && el("ul", { className: "history" }, flow.history.map(h =>
-    el("li", {}, `${done[h.action]}${h.owner ? " to " + h.owner : ""}${h.by ? " by " + h.by : ""}${h.reason ? ": " + h.reason : ""}, ${when(new Date(Date.parse(h.at) + 7 * 3600e3).toISOString())}`)))]
+    el("li", {}, `${done[h.action]}${h.owner ? " to " + h.owner : ""}${h.by ? " by " + h.by : ""}, ${when(new Date(Date.parse(h.at) + 7 * 3600e3).toISOString())}`)))]
     .filter(Boolean));
   $("action").hidden = false;
 }
@@ -595,18 +618,18 @@ function selectProject(code) {
 const PAGES = { overview: ["Overview", overviewPage], timeline: ["Timeline", timelinePage], evidence: ["Evidence", evidencePage],
   findings: ["Findings & commitments", findingsPage], case: ["Investigate & hand off", casePage],
   report: ["Report", reportPage], ask: ["Ask Investigator", askPage], sources: ["Data sources", sourcesPage] };
-const TITLES = { dashboard: "Dashboard", settings: "Settings", missing: "Not found",
+const TITLES = { dashboard: "Dashboard", missing: "Not found",
   ...Object.fromEntries(Object.entries(PAGES).map(([k, [label]]) => [k, label])) };
 
 function parseRoute() {
   const raw = location.hash.replace(/^#\/?/, ""), parts = raw.split("/").filter(Boolean).map(decodeURIComponent);
   if (!parts.length) return { page: "dashboard" };
-  if (parts[0] === "settings" && parts.length === 1) return { page: "settings" };
   if (parts[0] === "p" && parts[1] && (parts.length < 3 || PAGES[parts[2]]) && parts.length <= 3)
     return { page: parts[2] || "overview", code: parts[1] };
   return { page: "missing", bad: raw };
 }
 function route() {
+  if (state.locked) return;
   const r = parseRoute();
   if (state.running && r.code && r.code !== state.code) { location.replace(`#/p/${state.code}/case`); return; }
   if (r.code && !proj(r.code)) { r.bad = r.code; r.page = "missing"; delete r.code; }
@@ -624,13 +647,11 @@ function buildNav(r) {
   const item = (href, label, here) => el("a", { href, "aria-current": here ? "page" : "false" }, label);
   $("nav").replaceChildren(item("#/", "Dashboard", r.page === "dashboard"),
     ...(r.code ? [el("h2", {}, proj(r.code).client_name),
-      ...Object.entries(PAGES).map(([k, [label]]) => item(`#/p/${r.code}/${k}`, label, r.page === k))] : []),
-    el("h2", {}, "App"), item("#/settings", "Settings", r.page === "settings"));
+      ...Object.entries(PAGES).map(([k, [label]]) => item(`#/p/${r.code}/${k}`, label, r.page === k))] : []));
 }
 function renderPage() {
   const page = state.page;
   if (page === "dashboard") dashboardPage();
-  else if (page === "settings") settingsPage();
   else if (page === "missing") $("b-missing").replaceChildren(note(`Nothing at "${state.bad}". `), link("#/", "Back to the dashboard"));
   else PAGES[page][1]();
 }
@@ -683,37 +704,30 @@ const trustLine = d => {
 };
 const commitmentRows = items => items.map(c => [[c.description, clientPill(c)], c.promised_by || "Unknown",
   el("span", { className: "date" }, day(c.due_date)), statusPill(c.status), viewButton(c.source_event_id)]);
-function overviewPage() {
+// shortcut: splits on end punctuation, so "approx. 5 Dec" would be cut early; ask the model for a headline if that shows up
+const firstSentence = text => text.split(/(?<=[.!?])\s+(?=[A-Z])/)[0];
+function overviewPage() {  // readable in seconds: anything longer belongs on the Report page
   fill("overview", async () => {
     const code = state.code, d = state.data;
-    const [o, items, found] = await Promise.all(["overview", "commitments", "issues"].map(k => api(`/api/projects/${code}/${k}`)));
-    const m = o.metrics, tile = (label, n, sub) => el("div", {}, el("b", {}, n), label, sub ? el("div", { className: "muted" }, sub) : null);
-    const open = items.filter(c => c.status !== "Completed" && c.status !== "Cancelled");
-    const issues = found.issues.filter(i => i.status !== "Resolved");
-    return [el("div", { className: "metrics" }, tile("Total events", m.total_events, `${m.signal_events} carry signal`),
-        tile("Commitments", m.total_commitments), tile("Overdue commitments", m.overdue_commitments, `as of ${day(o.as_of)}`),
-        tile("Unresolved issues", m.unresolved_issues ?? "—", m.unresolved_issues === null ? "not investigated yet" : null),
-        tile("Unverified", m.unverified_commitments, "kept, no proof found")),
-      el("div", { className: "two" },
-        panel("Situation and escalation reason", "ai", d ? [note(asOf(d)), draftLine(d),
-          el("p", {}, el("strong", {}, "Client complaint: "), d.complaint_text),
-          el("p", { className: "cause" }, rich(d.report.root_cause.summary)), trustLine(d), openPromises(d),
-          d.report.root_cause.contributing_factors.length ? [el("h2", {}, "Contributing factors"),
-            bullets(d.report.root_cause.contributing_factors)] : null] : noReport()),
-        panel("Key historical events", "ai", d ? [d.report.causal_timeline.length ? track(d.report.causal_timeline.slice(0, 6))
-            : note("None recorded."), note("Chosen by the AI; dates come from the database. "), link(`#/p/${code}/timeline`, "Full timeline")]
-          : noReport())),
-      el("div", { className: "two" },
-        panel("Latest reported blockers", "rec", o.blockers.length ? table(["When", "From", "Blocker", ""], o.blockers.map(b =>
-            [el("span", { className: "date" }, when(b.occurred_at)), b.actor_name || "Unknown", b.summary, viewButton(b.id)]))
-          : note("None recorded."), note("The data does not say whether a blocker was cleared afterwards.")),
-        panel("Outstanding commitments", open.every(c => c.checked_by) ? "rec" : "ex", open.length ? table(["Promise", "Promised by", "Due", "Status", "Source"],
-            commitmentRows(open.slice(0, 8))) : note("None outstanding."),
-          open.length > 8 ? note(`Showing 8 of ${open.length}. `) : null, link(`#/p/${code}/findings`, "All commitments and issues"))),
-      panel("Unresolved issues", "ai", !found.investigated ? noReport() : issues.length ? table(["Issue", "Latest update", "Owner", "Status", "Source"],
-        issues.slice(0, 5).map(i => [i.description, el("span", { className: "date" }, day(i.latest_update_at)),
-          i.owner || el("span", { className: "muted" }, "Not shown in the evidence"), el("span", { className: "pill" }, i.status),
-          i.event_id ? viewButton(i.event_id) : "—"])) : note("The last report found no separate issues."))];
+    const [o, items] = await Promise.all(["overview", "commitments"].map(k => api(`/api/projects/${code}/${k}`)));
+    const tile = (label, n, sub) => el("div", {}, el("b", {}, n), label, sub ? el("div", { className: "muted" }, sub) : null);
+    const late = items.filter(c => c.status === "Overdue" && c.side === "team").sort((x, y) => y.due_date.localeCompare(x.due_date));
+    const next = d && d.report.open_promises[0], cause = d && d.report.root_cause;
+    return [d ? draftLine(d) : null,
+      el("div", { className: "metrics" },
+        tile("Our overdue promises", o.metrics.overdue_commitments, `as of ${day(o.as_of)}`),
+        tile("Next promised date", next ? day(next.due_date) : "None", next ? `${next.description}, ${next.promised_by}` : "no promise still ahead"),
+        tile("Case stage", statusLabel(d), link(`#/p/${code}/case`, "Go to the next step"))),
+      panel("In short", "ai", d ? [
+        el("p", {}, el("strong", {}, "Client says: "), d.complaint_text),
+        el("p", { className: "cause" }, el("strong", {}, "Why it happened: "), rich(firstSentence(cause.summary))),
+        // the first sentence alone can read as the client's fault, so our own gaps always sit next to it
+        (cause.communication_gaps || []).length ? [el("strong", {}, "Communication gaps"), bullets(cause.communication_gaps.slice(0, 2))] : null,
+        cause.edited_by ? note(`Conclusion corrected by ${cause.edited_by}.`) : null,
+        link(`#/p/${code}/report`, "Full report and sources")] : noReport()),
+      panel("Our overdue promises", late.every(c => c.checked_by) ? "rec" : "ex",
+        late.length ? table(["Promise", "Promised by", "Due", "Status", "Source"], commitmentRows(late.slice(0, 5))) : note("None overdue."),
+        link(`#/p/${code}/findings`, late.length > 5 ? `See all ${late.length} and the other commitments` : "All commitments and issues"))];
   });
 }
 
@@ -770,7 +784,13 @@ function evidencePage() {
     if (!data) return noReport();
     const cited = new Set(Object.values(data.report.alias_map));
     const byChannel = c => [...cited].filter(id => data.events[id] && data.events[id].source_channel === c).length;
-    return [panel("Messages the report cites", "rec", note("Open one to read the original message."),
+    return [panel("Read by the AI but not cited", "rec", !data.unused ? note("This report predates this list. Investigate again to see it.")
+        : !data.unused.length ? note("Every message the AI was given is cited.")
+        : [note("The AI can leave out something important. If one of these changes the story, add it to the conclusion before approving."),
+          el("details", {}, el("summary", {}, `Show ${data.unused.length} messages`),
+            table(["Sent", "Channel", "Sender", "Summary", ""], data.unused.map(e => [el("span", { className: "date" }, day(e.occurred_at)),
+              words(e.source_channel), e.actor_name || "Unknown", e.summary || "—", viewButton(e.id)])))]),
+      panel("Messages the report cites", "rec", note("Open one to read the original message."),
         table(["Source", "Sent", "Channel", "Sender", "Role", "Summary"], Object.entries(data.report.alias_map).map(([a, id]) => {
           const e = data.events[id] || {};
           return [badge(a), when(e.occurred_at), words(e.source_channel), e.actor_name || "Unknown",
@@ -937,7 +957,7 @@ function sourcesPage() {
   });
 }
 
-/* ---------- settings ---------- */
+/* ---------- settings: hidden. To show it again, add a "settings" route in parseRoute, a TITLES entry, a nav item and a renderPage branch ---------- */
 async function settingsPage() {
   const box = $("b-settings");
   box.replaceChildren(note("Loading…"));
@@ -1039,6 +1059,16 @@ $("drawer").onclick = e => { if (e.target === $("drawer")) { const r = $("drawer
 $("search").oninput = dashboardPage;
 $("statusf").onchange = dashboardPage;
 $("escf").onchange = dashboardPage;
+
+$("login").onsubmit = async e => {
+  e.preventDefault();
+  const fail = text => { $("login-error").textContent = text; $("login-error").hidden = false; };
+  try {
+    const response = await fetch("/api/login", post({ code: $("code").value }));
+    if (response.ok) return location.reload();
+    fail((await response.json()).error);
+  } catch { fail("Cannot reach the server."); }
+};
 
 resetStages();
 Promise.all([api("/api/scenarios"), api("/api/projects")]).then(([cases, projects]) => {

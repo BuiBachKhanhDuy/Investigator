@@ -18,7 +18,8 @@ QUESTION = {"project_code": "INV-001", "question": "Who promised it?"}
 
 
 @contextlib.contextmanager
-def server():
+def server(code=""):
+    saved, app.ACCESS_CODE = app.ACCESS_CODE, code  # a code set in .env must not lock the other tests out
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
     app.Handler.log_message = lambda *a: None
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -31,6 +32,7 @@ def server():
         response = conn.getresponse()
         text = response.read().decode()
         conn.close()
+        call.cookie = response.getheader("Set-Cookie")
         kind = response.getheader("Content-Type", "")
         return response.status, json.loads(text) if kind.startswith("application/json") else text
 
@@ -40,6 +42,40 @@ def server():
     finally:
         httpd.shutdown()
         httpd.server_close()
+        app.ACCESS_CODE = saved
+
+
+def test_login():
+    with server("open sesame") as call:
+        assert call("/")[0] == 200, "the page itself is open: it holds no data"
+        for path in ("/api/projects", "/api/settings", "/api/reports/INV-001", "/nope"):
+            assert call(path)[0] == 401, path
+        assert call("/api/ask", QUESTION)[0] == 401 and call("/api/workflow", {"id": "x", "action": "approve"})[0] == 401
+        assert call("/api/login", {"code": "nope"})[0] == 401 and call.cookie is None
+        assert call("/api/login", {"code": ""})[0] == 400
+        assert call("/api/login", {"code": "open sesame"})[0] == 200
+        cookie = call.cookie
+        assert "HttpOnly" in cookie and "SameSite=Strict" in cookie and "Secure" not in cookie
+        session = {"Cookie": cookie.split(";")[0]}
+        assert call("/api/projects", None, session)[0] == 200 and call("/api/settings", None, session)[0] == 200
+        assert call("/api/projects", None, {**session, "Host": "demo.example.com"})[0] == 200, "a hosted app has its own name"
+        name, token = session["Cookie"].split("=")
+        stamp, mac = token.split(".")
+        assert call("/api/projects", None, {"Cookie": f"{name}={stamp}.{'0' * len(mac)}"})[0] == 401, "forged"
+        assert call("/api/projects", None, {"Cookie": f"{name}={int(stamp) + 1}.{mac}"})[0] == 401, "time changed"
+        assert call("/api/projects", None, {"Cookie": f"{name}={app.session_token(1)}"})[0] == 401, "expired"
+        assert call("/api/projects", None, {"Cookie": "session=é"})[0] == 401
+        secure = {"X-Forwarded-Proto": "https"}
+        assert call("/api/login", {"code": "open sesame"}, secure)[0] == 200 and "; Secure" in call.cookie
+        app.FAILS[:] = []
+        try:
+            for _ in range(10):
+                assert call("/api/login", {"code": "no"})[0] == 401
+            assert call("/api/login", {"code": "open sesame"})[0] == 429, "too many wrong codes, even the right one waits"
+        finally:
+            app.FAILS[:] = []
+    with server("") as call:
+        assert call("/api/projects")[0] == 200 and call("/api/login", {"code": "x"})[0] == 200 and call.cookie is None
 
 
 def counts():
@@ -150,10 +186,20 @@ def test_workflow_rolled_back():
         ok = {"reviewer": "Tester", "checks": list(app.CHECKS)}
         conn.execute("UPDATE commitments SET review = NULL")
         assert step("approve", **ok) == 409  # its promises are not checked yet
-        assert step("reject", reviewer="Tester") == 400  # a rejection says why
-        assert step("reject", reviewer="Tester", reason="wrong cause")["workflow"]["rejected"]["by"] == "Tester"
+        assert step("reopen") == 409  # nothing approved yet
+        ai_gaps = app.stored_report(conn, "INV-001")["report"]["root_cause"]["communication_gaps"]  # no person's edit after the reset above
         assert step("edit", reviewer="Tester", summary="Corrected.")["workflow"]["edit"]
         assert app.stored_report(conn, "INV-001")["report"]["root_cause"]["summary"] == "Corrected."
+        assert app.stored_report(conn, "INV-001")["report"]["root_cause"]["communication_gaps"] == ai_gaps, "no gaps sent: the AI's stay"
+        alias = next(iter(case["report"]["alias_map"]))  # the saved report may already carry a person's edit; refs are the same
+        fixed = step("edit", reviewer="Tester", summary="Corrected.", gaps=[f" Told late [{alias}] ", "", "No update sent."])
+        assert fixed["workflow"]["edit"]["gaps"] == [f"Told late [{alias}]", "No update sent."]
+        assert app.stored_report(conn, "INV-001")["report"]["root_cause"]["communication_gaps"] == fixed["workflow"]["edit"]["gaps"]
+        assert step("edit", reviewer="Tester", summary="Corrected.", gaps=[])["workflow"]["edit"]["gaps"] == [], "none is allowed"
+        assert step("edit", reviewer="Tester", summary="Corrected.", gaps=["see [E9999]"]) == 400, "a source the report lacks"
+        assert step("edit", reviewer="Tester", summary="See E9999.") == 400
+        assert step("edit", reviewer="Tester", summary="Corrected.", gaps="one text") == 400
+        assert step("edit", reviewer="Tester", summary="Corrected.", gaps=["x"] * 9) == 400
         try:
             app.report_markdown(conn, "INV-001")
         except app.HttpError as err:
@@ -168,6 +214,8 @@ def test_workflow_rolled_back():
 
         assert step("approve", **ok)["workflow"]["approved_by"] == "Tester"
         assert "approved by Tester" in app.report_markdown(conn, "INV-001")
+        assert "approved_at" not in step("reopen")["workflow"]  # a mistake found after approval goes back to the check
+        assert step("assign", owner="Daniel Nguyen") == 409 and step("approve", **ok)["workflow"]["approved_by"] == "Tester"
         assert step("assign", owner="Sarah Miller") == 400  # the client cannot own it
         assert step("assign", owner="Daniel Nguyen", note="call today")["workflow"]["owner"] == "Daniel Nguyen"
         assert step("resolve")["status"] == "RESOLVED"
@@ -176,7 +224,16 @@ def test_workflow_rolled_back():
         assert reopened["status"] == "INVESTIGATING" and not {"approved_at", "owner"} & set(reopened["workflow"])
         saved = app.stored_report(conn, "INV-001")
         assert [h["action"] for h in saved["workflow"]["history"]] == [
-            "reject", "edit", "approve", "assign", "resolve", "close", "reopen"]
+            "edit", "edit", "edit", "approve", "reopen", "approve", "assign", "resolve", "close", "reopen"]
+        # what the model was given but did not cite
+        cited = next(iter(saved["report"]["alias_map"].values()))
+        other, = conn.execute("SELECT id::text FROM events WHERE id <> ALL(%s::uuid[]) LIMIT 1",
+                              (list(saved["report"]["alias_map"].values()),)).fetchone()
+        for given, left in ((None, None), ([cited, other], [other]), ([cited], [])):
+            conn.execute("UPDATE escalations SET investigation_report = investigation_report - 'retrieved' || %s::jsonb "
+                         "WHERE id = %s", (json.dumps({"retrieved": given} if given else {}), case["id"]))
+            unused = app.stored_report(conn, "INV-001")["unused"]
+            assert (unused and [e["id"] for e in unused]) == left
         # correcting a promise after the report was written makes the report stale
         conn.execute("UPDATE escalations SET created_at = now() - interval '1 day' WHERE id = %s", (case["id"],))
         kept = next(p for p in promises if p["stored_status"] != "KEPT")
@@ -264,10 +321,6 @@ def test_page_data():
         assert all("unresolved_issues" in p for p in projects) and projects[0]["unresolved_issues"] is not None
         assert len(call("/api/projects?escalation=INVESTIGATING")[1]) == len(projects)
         assert call("/api/projects?escalation=NOPE")[1] == []
-        view = call("/api/projects/INV-001/overview")[1]
-        assert 0 < len(view["blockers"]) <= 5 and all(b["id"] and b["summary"] for b in view["blockers"])
-        dates = [b["occurred_at"] for b in view["blockers"]]
-        assert dates == sorted(dates, reverse=True), "newest blocker first"
         everything = call("/api/projects/INV-001/timeline")[1]
         people = everything["actors"]
         assert people and people == sorted(people) and {e["actor_name"] for e in everything["events"]} <= set(people)

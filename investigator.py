@@ -213,6 +213,9 @@ def cached_vocabulary(project_code: str, vocabulary: list[str], model: str = PRI
 
 
 ALIAS = re.compile(r"\bE\d+\b")
+# a step dated by the day of a promise must not tell of its miss, which came later
+MISS = re.compile(r"\b(fail\w*|miss(?:ed|es|ing)?|brok\w*|never|overdue|late|delayed|did(?: not|n[’']t)|"
+                  r"was(?: not|n[’']t)|not (?:met|delivered|published|sent|shared|completed))\b", re.I)
 
 
 def resolve_aliases(report: dict, ids: dict[str, str]) -> tuple[dict, list[str]]:
@@ -278,8 +281,12 @@ def guard_report(report: dict, rows: list[dict]) -> tuple[dict, dict]:
     records = {f"E{k}": f" (promise made this day by {r['actor_name'] or 'unknown'}; "
                         f"due {due_date(r) or 'not set'}; {r['event_type']})"
                for k, r in enumerate(rows, 1) if r["source_channel"] == "COMMITMENT_TRACKER"}
+    promised = {f"E{k}": f"{r['actor_name'] or 'Unknown'} promised: "
+                         + r["summary"].removeprefix(f"Commitment ({r['event_type']}): ")
+                for k, r in enumerate(rows, 1)
+                if r["source_channel"] == "COMMITMENT_TRACKER" and r["event_type"] in ("BROKEN", "DELAYED")}
     removed: set[str] = set()
-    log = {"quote_fallbacks": [], "dropped_citations": 0, "dropped_steps": 0, "duplicate_steps": 0, "capped_steps": 0,
+    log = {"quote_fallbacks": [], "dropped_citations": 0, "dropped_steps": 0, "duplicate_steps": 0, "capped_steps": 0, "redated_steps": 0,
            "dropped_issues": 0, "dropped_owners": 0, "bad_status": 0,
            "model_quotes": len(report["evidence_citations"])}
 
@@ -329,9 +336,12 @@ def guard_report(report: dict, rows: list[dict]) -> tuple[dict, dict]:
             log["duplicate_steps"] += 1
         else:
             event = ids[refs[0]]
+            role, summary = clean(step["role_in_chain"]), clean(step["summary"])
+            if refs[0] in promised and MISS.search(f"{role} {summary}"):
+                log["redated_steps"] += 1
+                role, summary = "Promise made", promised[refs[0]]
             steps[event] = {"occurred_at": times[event].isoformat(), "event_ref": refs[0],  # date from the database
-                            "role_in_chain": clean(step["role_in_chain"]),
-                            "summary": clean(step["summary"]) + records.get(refs[0], "")}
+                            "role_in_chain": role, "summary": summary + records.get(refs[0], "")}
     cited = {ids[a] for a in ALIAS.findall(json.dumps(root)) if a in ids}
     keep = sorted(steps, key=lambda event: event not in cited)[:MAX_TIMELINE]  # events the root cause uses go first
     log["capped_steps"] = len(steps) - len(keep)
@@ -538,6 +548,7 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
                            f"[{p['evidence_ref']}]" for p in report["promises_ledger"]
                            if p["status"] == "KEPT" and p["side"] == "team"]
     report["unverified_quotes"] = unverified_quotes(report, raws)
+    report["retrieved"] = list(dict.fromkeys(ids.values()))  # what the model was given: shows a checker what it left out
     if ahead:  # written by code, so it is added after the reference checks and cannot be argued away by the model
         notice = (f"The complaint describes {', '.join(ahead)}, after the reference date {reference_date}, so it was "
                   "written later and was not given to the model: this is what the records showed by then.")
