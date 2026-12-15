@@ -9,3 +9,4 @@ scratchpad/
 *.tmp
 *.log
 eval_runs*.json
+.neon

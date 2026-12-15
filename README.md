@@ -1,5 +1,7 @@
 # The Investigator
 
+**Live demo:** https://investigator-iu72.onrender.com (login code sent with the submission; the free host sleeps when idle, so the first load can take about a minute).
+
 A client escalates a complaint. The history is spread over emails, chat, tickets and meeting notes.
 The Investigator reads all of it for one project and answers: **what happened, step by step, who promised what, and where did it go wrong**, with every claim linked to the original message.
 
