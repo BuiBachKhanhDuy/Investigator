@@ -57,6 +57,27 @@ def counts():
         return [conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("events", "commitments", "escalations")]
 
 
+def test_ai_cited():
+    report = {"root_cause": {"summary": "Late [E1], told late [E1, E2]."}, "causal_timeline": [{"event_ref": "E3", "summary": "x"}],
+              "evidence_citations": [{"event_ref": "E4", "verbatim_quote": "error E5 again"}], "next_actions": ["call [E9]"],
+              "promises_ledger": [{"evidence_ref": "E6"}], "delivered": ["shipped [E6]"],
+              "alias_map": {"E1": "a", "E2": "a", "E3": "b", "E4": "c", "E5": "d", "E6": "ledger only"}}
+    assert app.ai_cited(report) == ["a", "b", "c"], "one message counts once; ledger refs, quoted text and unknown refs do not"
+    assert app.ai_cited({}) == []
+
+
+def test_every_message_given_is_cited_or_listed():
+    """The reviewer's list must hold every message the AI's text left out, also those the promise ledger points at."""
+    with connect() as conn:
+        for code in app.SCENARIOS:
+            given, = conn.execute("SELECT investigation_report->'retrieved' FROM escalations e JOIN projects p ON p.id = e.project_id "
+                                  "WHERE project_code = %s AND investigation_report IS NOT NULL ORDER BY e.created_at DESC LIMIT 1",
+                                  (code,)).fetchone()
+            data = app.stored_report(conn, code)
+            cited, left = data["report"]["ai_cited"], [e["id"] for e in data["unused"]]
+            assert cited and sorted(cited + left) == sorted(given), code
+
+
 def test_page_reports_and_evidence():
     with server() as call:
         status, page = call("/")
@@ -200,7 +221,7 @@ def test_workflow_rolled_back():
         assert [h["action"] for h in saved["workflow"]["history"]] == [
             "edit", "edit", "edit", "approve", "reopen", "approve", "assign", "resolve", "close", "reopen"]
         # what the model was given but did not cite
-        cited = next(iter(saved["report"]["alias_map"].values()))
+        cited = saved["report"]["ai_cited"][0]
         other, = conn.execute("SELECT id::text FROM events WHERE id <> ALL(%s::uuid[]) LIMIT 1",
                               (list(saved["report"]["alias_map"].values()),)).fetchone()
         for given, left in ((None, None), ([cited, other], [other]), ([cited], [])):

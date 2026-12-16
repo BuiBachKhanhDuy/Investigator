@@ -25,9 +25,9 @@ ROUTES = {
     "": ("dashboard", ["Finora", "Northstar", "PayNova", "Unresolved issues"]),
     "p/INV-001/overview": ("overview", ["Our overdue promises", "Next promised date", "Why it happened", "Communication gaps", "AI-written", "Full report"]),
     "p/INV-001/timeline": ("timeline", ["Person", "To (included)", "Daniel Nguyen"]),
-    "p/INV-001/evidence": ("evidence", ["Messages the report cites", "Read by the AI but not cited", "Messages by source"]),
+    "p/INV-001/evidence": ("evidence", ["Messages the AI cites", "Read by the AI but not cited", "Messages by source"]),
     "p/INV-001/findings": ("findings", ["Status shown by", "Overdue", "Communication gaps"]),
-    "p/INV-001/case": ("case", ["Client complaint", "Investigate", "How the AI worked", "All sources exist"]),
+    "p/INV-001/case": ("case", ["Client complaint", "Investigate", "How the AI worked", "All sources exist", "messages cited", "Suggested actions"]),
     "p/INV-001/report": ("report", ["1. What happened", "Open promises on record", "2. Who was involved", "7. Next actions"]),
     "p/INV-001/ask": ("ask", ["Who promised to resolve the issue?", "Which actions are still pending?"]),
     "p/INV-001/sources": ("sources", ["Unrelated (left out)", "Latest message"]),
@@ -103,6 +103,30 @@ def test_promises_show_before_the_report():
         assert text in shown, (text, shown[:600])
 
 
+def test_handoff_names_nobody():
+    """An approved report waits for an owner: the app must not pick one, and nothing can be assigned until a person does."""
+    exe = browser()
+    if not exe:
+        print("skipped: no Chrome or Edge found")
+        return
+    real = app.stored_report
+
+    def approved(conn, code):
+        return {**real(conn, code), "status": "INVESTIGATING", "gate": {"unchecked": 0, "stale": False},
+                "workflow": {"approved_at": "2026-12-15T00:00:00+00:00", "approved_by": "Tester"}}
+
+    app.stored_report = approved
+    try:
+        with server() as call, tempfile.TemporaryDirectory() as profile:
+            dom = dump(exe, profile, f"http://127.0.0.1:{call.port}/#/p/INV-001/case")
+    finally:
+        app.stored_report = real
+    owner = re.search(r"Owner<select>(.*?)</select>", dom)[1]
+    assert owner.startswith('<option value="">Choose a person</option>') and "selected" not in owner, owner[:300]
+    assert re.search(r"<button[^>]*disabled[^>]*>Assign</button>", dom)
+    assert "Suggested actions" in dom and "Owns the" not in dom and "Who should handle" not in dom
+
+
 def test_every_page_renders():
     exe = browser()
     if not exe:
@@ -123,6 +147,6 @@ def test_every_page_renders():
 
 
 if __name__ == "__main__":
-    for check in (test_every_page_renders, test_promises_show_before_the_report):
+    for check in (test_every_page_renders, test_handoff_names_nobody, test_promises_show_before_the_report):
         check()
         print(f"ok {check.__name__}")

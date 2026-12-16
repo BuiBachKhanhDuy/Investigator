@@ -67,7 +67,6 @@
   .cause { font-size:15px; margin:0 0 10px; max-width:80ch; }
   .trust { margin:0 0 10px; font-size:12px; color:var(--green); }
   .trust.warn { color:var(--red); }
-  .person { padding:8px 0; border-top:1px solid var(--line); }
   .stages { list-style:none; padding:0; margin:0; }
   .stage { border-left:3px solid var(--line); padding:2px 0 6px 10px; font-size:12px; }
   .stage b { font-size:13px; margin-right:8px; }
@@ -174,7 +173,7 @@
         <section class="panel" id="early" aria-live="polite" hidden></section>
       </div>
       <aside>
-        <section class="panel" id="team" hidden></section>
+        <section class="panel" id="todo" hidden></section>
         <section class="panel">
           <h2>How the AI worked</h2>
           <p class="muted" id="how-summary"></p>
@@ -304,7 +303,7 @@ function resetStages() {
 }
 const fellBack = failed => failed && failed.length ? "The main AI service was unavailable, so a backup was used." : null;
 function verification(report) {
-  const mapped = Object.keys(report.alias_map || {}).length, unmapped = (report.unmapped_refs || []).length;
+  const mapped = report.ai_cited.length, unmapped = (report.unmapped_refs || []).length;
   const quotes = (report.evidence_citations || []).length, bad = (report.unverified_quotes || []).length;
   const all = mapped + unmapped + quotes;
   const guard = report.meta?.guard;
@@ -319,7 +318,7 @@ function savedStages(data) {
   stage(2, "done", "Done", fellBack(meta.llm?.failed));
   stage(3, v.pct === 100 ? "done" : "failed", v.pct === null ? "No sources cited"
     : v.pct === 100 ? "All sources exist" : `${percent(v.pct)} of sources exist`,
-    `${v.mapped} references · ${v.quotes} exact quotes`,
+    `${v.mapped} messages cited · ${v.quotes} exact quotes`,
     v.replaced > 0 && `${v.replaced} of ${v.written} AI quotes replaced with the original text`,
     "Still check that each source supports its sentence");
   $("how-summary").textContent = `Used ${filtered} of ${total} messages` + (seconds ? `, finished in ${Math.round(seconds)} seconds.` : ".");
@@ -390,20 +389,11 @@ function renderFlow(data) {
     el("b", {}, `${i + 1}. ${name}`), hint)));
 }
 const roles = { CLIENT: "Client", PM: "Project manager", TECH_LEAD: "Tech lead", DEV: "Developer", QA: "QA", STAKEHOLDER: "Stakeholder" };
-// suggested team: the busiest PM (talks to the client) and tech lead (fixes it) on this project
-const suggested = team => [["PM", "Owns the client reply"], ["TECH_LEAD", "Owns the technical fix"]]
-  .map(([role, duty]) => { const person = team.find(t => t.role === role); return person && { ...person, duty }; }).filter(Boolean);
-
-function renderTeam(data) {
-  const mine = name => missedPromises(data.report).filter(p => p.promised_by.startsWith(name + " (")).length;
-  $("team").replaceChildren(el("h2", {}, "Who should handle this"),
-    ...suggested(data.team).map(t => el("div", { className: "person" },
-      el("strong", {}, t.name), ` ${roles[t.role]}`, el("div", {}, t.duty),
-      el("div", { className: "muted" }, `${t.messages} relevant messages, last on ${day(t.last_seen)}` +
-        (mine(t.name) ? `, made ${mine(t.name)} of the missed promises` : "")))),
-    el("details", {}, el("summary", { className: "muted" }, "Everyone seen on this project"),
-      data.team.map(t => el("div", { className: "muted" }, `${t.name}, ${roles[t.role] || t.role}, last on ${day(t.last_seen)}`))));
-  $("team").hidden = false;
+// what to do, never who: the messages do not show who is the right person to handle an escalation
+function renderTodo(data) {
+  $("todo").replaceChildren(el("h2", {}, "Suggested actions", srcPill("ai")), bullets(data.report.next_actions),
+    note("Suggestions, not facts. You choose the owner at hand-off."));
+  $("todo").hidden = false;
 }
 
 function handoffText(data) {
@@ -466,13 +456,14 @@ function renderAction(data) {
         el("label", {}, "Correct the communication gaps (one per line)", gaps),
         button("Save correction", () => named("edit", { summary: summary.value, gaps: gaps.value.split("\n") })))];
   } else if (step === 3) {
-    const lead = suggested(data.team)[0];
-    const owner = el("select", {}, data.team.map(t => el("option", { value: t.name }, `${t.name} (${roles[t.role] || t.role})`)));
-    if (lead) owner.value = lead.name;
+    const owner = el("select", { onchange: () => { assign.disabled = !owner.value; } }, el("option", { value: "" }, "Choose a person"),
+      data.team.map(t => el("option", { value: t.name }, `${t.name} (${roles[t.role] || t.role})`)));
     const noteInput = el("input", { maxLength: 2000, placeholder: "e.g. Reply to the client by end of day" });
+    const assign = button("Assign", () => act("assign", { owner: owner.value, note: noteInput.value }), true);
+    assign.disabled = true;
     body = [el("h2", {}, "Next: hand off to an owner"), data.gate.stale ? draftLine(data) : null, el("div", { className: "row" },
       el("label", {}, "Owner", owner), el("label", {}, "Note (optional)", noteInput),
-      button("Assign", () => act("assign", { owner: owner.value, note: noteInput.value }), true)), reopen];
+      assign), reopen];
   } else if (data.status === "INVESTIGATING" || data.status === "OPEN") {
     const copy = button("Copy hand-off note", async () => {
       try { await navigator.clipboard.writeText(handoffText(data)); copy.textContent = "Copied"; }
@@ -507,12 +498,12 @@ function render(data) {
   state.reports[data.project_code] = data;
   savedStages(data);
   $("provenance").textContent = asOf(data);
-  renderFlow(data); renderAction(data); renderTeam(data); renderTitle();
+  renderFlow(data); renderAction(data); renderTodo(data); renderTitle();
 }
 
 // hide everything that belongs to the previous case or the previous report
 function clearCase() {
-  for (const id of ["action", "team", "early"]) $(id).hidden = true;
+  for (const id of ["action", "todo", "early"]) $(id).hidden = true;
   renderFlow(null);
 }
 
@@ -628,7 +619,7 @@ const trustLine = d => {
   const edited = d.report.root_cause.edited_by;
   return el("p", { className: "trust" + (v.pct === 100 ? "" : " warn") },
     edited ? `Conclusion corrected by ${edited}; the citation check covers the AI text only. ` : "", v.pct === 100
-    ? `✓ All ${v.mapped} source references and ${v.quotes} quotes exist in the stored messages. ` +
+    ? `✓ The AI cites ${v.mapped} messages and ${v.quotes} quotes, and all of them exist in the stored messages. ` +
       (v.replaced ? `${v.replaced} of the AI's ${v.written} quotes did not match and were replaced with the original text. ` : "") +
       "Still check that each source supports its sentence."
     : v.pct === null ? "This report cites no sources. Verify it by hand before using it."
@@ -714,18 +705,18 @@ function evidencePage() {
   fill("evidence", () => {
     const data = state.data;
     if (!data) return noReport();
-    const cited = new Set(Object.values(data.report.alias_map));
-    const byChannel = c => [...cited].filter(id => data.events[id] && data.events[id].source_channel === c).length;
+    const cited = data.report.ai_cited, refs = Object.entries(data.report.alias_map);
+    const byChannel = c => cited.filter(id => data.events[id] && data.events[id].source_channel === c).length;
     return [panel("Read by the AI but not cited", "rec", !data.unused ? note("This report predates this list. Investigate again to see it.")
         : !data.unused.length ? note("Every message the AI was given is cited.")
         : [note("The AI can leave out something important. If one of these changes the story, add it to the conclusion before approving."),
           el("details", {}, el("summary", {}, `Show ${data.unused.length} messages`),
             table(["Sent", "Channel", "Sender", "Summary", ""], data.unused.map(e => [el("span", { className: "date" }, day(e.occurred_at)),
               words(e.source_channel), e.actor_name || "Unknown", e.summary || "—", viewButton(e.id)])))]),
-      panel("Messages the report cites", "rec", note("Open one to read the original message."),
-        table(["Source", "Sent", "Channel", "Sender", "Role", "Summary"], Object.entries(data.report.alias_map).map(([a, id]) => {
-          const e = data.events[id] || {};
-          return [badge(a), when(e.occurred_at), words(e.source_channel), e.actor_name || "Unknown",
+      panel(`Messages the AI cites (${cited.length})`, "rec", note("Open one to read the original message. A message can have more than one source number."),
+        table(["Source", "Sent", "Channel", "Sender", "Role", "Summary"], cited.map(id => [id, data.events[id] || {}])
+          .sort(([, x], [, y]) => (x.occurred_at || "").localeCompare(y.occurred_at || "")).map(([id, e]) => {
+          return [refs.filter(([, event]) => event === id).map(([a]) => [badge(a), " "]), when(e.occurred_at), words(e.source_channel), e.actor_name || "Unknown",
             e.actor_role ? roles[e.actor_role] || e.actor_role : "—", e.summary || "—"];
         }))),
       panel("Messages by source", "rec", note(`${data.total_events_in_project} messages in the project at run time, ` +

@@ -23,6 +23,7 @@ from llm import CHAIN, KEYS, provider
 
 INDEX = ROOT / "web" / "index.html"
 SCENARIOS = ("INV-001", "INV-002", "INV-003")
+AI_SECTIONS = ("root_cause", "causal_timeline", "issues", "next_actions", "missing_information")  # text the model wrote
 CHECKS = ("cause", "promises", "issues", "actions")  # what a person confirms before a report counts as checked
 PROMISE_STATUSES = ("PENDING", "KEPT", "DELAYED", "BROKEN", "CANCELLED")
 MIGRATION = "ALTER TABLE commitments ADD COLUMN IF NOT EXISTS review JSONB"  # for databases made before reviews
@@ -46,6 +47,14 @@ def scenarios() -> list[dict]:
             for e in escalations if e["project_code"] in SCENARIOS]
 
 
+def ai_cited(report: dict) -> list[str]:
+    """The messages the AI's own text cites, each once. One message can carry several refs, and code adds the refs of
+    the promise ledger: neither says what the AI used."""
+    refs = ALIAS.findall(json.dumps([report.get(section) for section in AI_SECTIONS]))
+    refs += [c["event_ref"] for c in report.get("evidence_citations", [])]  # not the quote: an "E500" in it is no ref
+    return list(dict.fromkeys(report["alias_map"][a] for a in refs if a in report.get("alias_map", {})))
+
+
 def stored_report(conn, project_code: str) -> dict:
     """The newest saved investigation of a project, plus what the tabs list: cited events and channel counts."""
     row = conn.execute(
@@ -56,7 +65,8 @@ def stored_report(conn, project_code: str) -> dict:
     if not row:
         raise HttpError(404, f"no saved report for {project_code}")
     report = row[6]
-    cited = list(set(report.get("alias_map", {}).values()))
+    cited = list(set(report.get("alias_map", {}).values()))  # the promise ledger's messages too
+    report["ai_cited"] = ai_cited(report)
     events = {r[0]: {"occurred_at": r[1].isoformat(), "source_channel": r[2], "actor_name": r[3], "summary": r[4],
                      "actor_role": r[5]}
               for r in conn.execute(
@@ -68,7 +78,7 @@ def stored_report(conn, project_code: str) -> dict:
                   for r in conn.execute(
                       "SELECT e.id::text, e.occurred_at, e.source_channel, a.full_name, e.summary FROM events e "
                       "LEFT JOIN actors a ON a.id = e.actor_id WHERE e.id = ANY(%s::uuid[]) ORDER BY e.occurred_at, e.id",
-                      (list(set(report.pop("retrieved")) - set(cited)),))]
+                      (list(set(report.pop("retrieved")) - set(report["ai_cited"])),))]
     as_of = reference_time((row[3] or {}).get("reference_date"))[1]  # the same messages the report's counts cover
     channels = [{"channel": c, "total": total, "noise": noise} for c, total, noise in conn.execute(
         "SELECT source_channel, count(*), count(*) FILTER (WHERE is_noise) FROM events WHERE project_id = %s "
