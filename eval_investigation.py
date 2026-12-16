@@ -272,6 +272,7 @@ def score(run: dict, case: dict, fixtures: dict[str, str]) -> dict:
         ledger.setdefault(fixtures.get(p["event_id"]), []).append(p)
     matched = [f for f, c in status.items() if ledger_ok(ledger.get(f, []), c)]
     latency = report["meta"]["latency"]
+    
     must = set(case["retrieval_expectations"]["must_retrieve_fixture_ids"])
     return {
         **citation_scores(report, ids, set(fixtures)),
