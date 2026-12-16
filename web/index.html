@@ -33,8 +33,6 @@
   .banner { background:var(--amber-bg); color:var(--amber); border-radius:4px; padding:6px 12px; margin-bottom:10px; }
 
   .app { display:grid; grid-template-columns:220px minmax(0,1fr); min-height:calc(100vh - 48px); }
-  .app.locked { grid-template-columns:minmax(0,1fr); }
-  .app.locked main { max-width:420px; margin:40px auto; }
   nav { background:var(--sheet); border-right:1px solid var(--line); padding:8px 0; }
   nav h2 { padding:12px 16px 4px; margin:0; font-size:12px; color:var(--soft); text-transform:uppercase; letter-spacing:.04em; }
   nav a { display:block; padding:7px 16px 7px 13px; color:var(--ink); text-decoration:none; border-left:3px solid transparent; }
@@ -78,10 +76,6 @@
   .stage.running { border-color:var(--pen); animation:pulse 1.2s ease-in-out infinite; }
   .stage.failed { border-color:var(--red); }
   @keyframes pulse { 50% { opacity:.45; } }
-  .bar { display:flex; height:6px; border-radius:3px; overflow:hidden; background:var(--line); margin:10px 0 6px; }
-  .bar span, .key i { display:block; min-width:2px; }
-  .key { display:flex; gap:10px; flex-wrap:wrap; font-size:12px; color:var(--soft); }
-  .key i { display:inline-block; width:9px; height:9px; margin-right:4px; }
 
   ul.plain { padding-left:18px; margin:0 0 6px; }
   ul.plain li { margin-bottom:6px; }
@@ -182,12 +176,9 @@
       <aside>
         <section class="panel" id="team" hidden></section>
         <section class="panel">
-          <h2>AI run</h2>
+          <h2>How the AI worked</h2>
           <p class="muted" id="how-summary"></p>
           <ol class="stages" id="stages" aria-live="polite"></ol>
-          <div id="ledger"></div>
-          <div class="bar" id="bar"></div>
-          <div class="key" id="key"></div>
         </section>
       </aside>
     </div>
@@ -197,15 +188,6 @@
   <section class="page" data-page="ask" hidden><h1 tabindex="-1">Ask Investigator</h1><div id="b-ask"></div></section>
   <section class="page" data-page="sources" hidden><h1 tabindex="-1">Data sources</h1><div id="b-sources"></div></section>
   <section class="page" data-page="settings" hidden><h1 tabindex="-1">Settings</h1><div id="b-settings"></div></section>
-  <section class="page" data-page="login" hidden>
-    <h1 tabindex="-1">Sign in</h1>
-    <form class="panel" id="login">
-      <p class="muted">Enter the access code to use The Investigator.</p>
-      <label>Access code<input id="code" type="password" autocomplete="current-password" required maxlength="200"></label>
-      <p class="error" id="login-error" role="alert" hidden></p>
-      <div class="row"><button class="primary" type="submit">Sign in</button></div>
-    </form>
-  </section>
   <section class="page" data-page="missing" hidden><h1 tabindex="-1">Not found</h1><div id="b-missing"></div></section>
 </main>
 </div>
@@ -226,32 +208,23 @@ function el(tag, props = {}, ...kids) {
   node.append(...kids.flat(Infinity).filter(x => x !== null && x !== undefined && x !== false));
   return node;
 }
-const secs = v => v === undefined || v === null ? "—" : `${(+v).toFixed(2)}s`;
 const percent = v => v === undefined || v === null ? "—" : `${Math.round(v * 10) / 10}%`;
 const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const day = iso => iso ? dayFormat.format(new Date(iso.slice(0, 10))) : "—";
 const when = iso => iso ? `${day(iso)}, ${iso.slice(11, 16)}` : "—";
 const words = code => code ? code[0] + code.slice(1).toLowerCase().replaceAll("_", " ") : "—";
 const state = { projects: [], reports: {}, code: null, data: null, page: "dashboard", running: false, load: 0,
-  loaded: Promise.resolve(), cfilter: "All", bad: "", locked: false };
+  loaded: Promise.resolve(), cfilter: "All", bad: "" };
 const proj = code => state.projects.find(p => p.project_code === code);
 
 async function api(url, options) {
   const response = await fetch(url, options);
   const body = await response.json();
-  if (response.status === 401) showLogin();
   if (!response.ok) throw Object.assign(new Error(body.error), { status: response.status });
   return body;
 }
 const post = body => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-function showError(message) { if (state.locked) return; $("error").textContent = message || ""; $("error").hidden = !message; }
-function showLogin() {
-  state.locked = true;
-  document.querySelectorAll("section[data-page]").forEach(s => { s.hidden = s.dataset.page !== "login"; });
-  $("nav").hidden = $("projbar").hidden = $("error").hidden = true;
-  document.querySelector(".app").classList.add("locked");
-  $("code").focus();
-}
+function showError(message) { $("error").textContent = message || ""; $("error").hidden = !message; }
 
 /* ---------- evidence refs ---------- */
 function badge(alias, map = state.data?.report.alias_map || {}) {
@@ -320,8 +293,7 @@ function recordPromise(code, eventId) {
 }
 
 /* ---------- pipeline (AI run panel) ---------- */
-const STAGES = ["Filter out noise", "Find the evidence", "Write the finding", "Check the citations"];
-const COLORS = { Embedding: "#8d99b5", SQL: "#172033", LLM: "#2b4acb", Other: "#c3cad8" };
+const STAGES = ["Read the project messages", "Find the relevant ones", "Write the report", "Check the sources"];
 function stage(i, status, big, ...lines) {
   $("stages").children[i].replaceWith(el("li", { className: "stage " + status }, el("b", {}, `${i + 1}. ${STAGES[i]}`),
     big ? el("span", { className: "big" }, big) : null, lines.filter(Boolean).map(t => el("div", { className: "muted" }, t))));
@@ -329,38 +301,8 @@ function stage(i, status, big, ...lines) {
 function resetStages() {
   $("stages").replaceChildren(...STAGES.map(() => el("li")));
   STAGES.forEach((_, i) => stage(i, "", "—"));
-  $("bar").replaceChildren(); $("key").replaceChildren(); $("ledger").replaceChildren();
 }
-const count = n => n === null || n === undefined ? "not recorded" : n.toLocaleString("en-US");
-const tokens = (input, output) => `${count(input)} in · ${count(output)} out tokens`;
-const fellBack = failed => (failed || []).map(f => `Fallback: ${f.model} did not answer (${f.error})`);
-// every step of the run: which engine and model did it, and what it cost
-function stepLedger(steps) {
-  $("ledger").replaceChildren(...(!steps ? [] : [el("h3", {}, "Model and tokens per step"),
-    table(["Step", "Done by", "Tokens in / out"], steps.map(s => [
-      el("span", {}, s.step, s.seconds === null ? null : el("div", { className: "muted" }, secs(s.seconds))),
-      el("span", {}, s.model || s.engine, s.model ? el("div", { className: "muted" }, s.engine) : null,
-        fellBack(s.failed).map(t => el("div", { className: "warn" }, t)),
-        s.quota_left?.tokens ? el("div", { className: "muted" }, `Quota left this minute: ${s.quota_left.tokens} tokens`) : null),
-      `${count(s.input_tokens)} / ${count(s.output_tokens)}`])),
-    note("\"not recorded\": tokens were not saved for that step.")]));
-}
-function timing(latency) {
-  const parts = { Embedding: latency.embedding_s || 0, SQL: latency.sql_s || 0, LLM: latency.llm_s || 0 };
-  const total = latency.total_s || 0;
-  parts.Other = Math.max(0, total - parts.Embedding - parts.SQL - parts.LLM);
-  $("bar").replaceChildren(...Object.entries(parts).map(([name, s]) =>
-    el("span", { style: `width:${total ? 100 * s / total : 0}%;background:${COLORS[name]}`, title: `${name} ${secs(s)}` })));
-  $("key").replaceChildren(...Object.entries(parts).map(([name, s]) =>
-    el("span", {}, el("i", { style: "background:" + COLORS[name] }), `${name} ${secs(s)}`)),
-    el("strong", {}, `Total ${secs(total)}`));
-}
-const noise = (total, filtered) => total ? percent(100 * (total - filtered) / total) : "—";
-function hitText(hits) {
-  if (!hits) return null;
-  const n = (...keys) => keys.reduce((sum, k) => sum + (hits[k] || 0), 0);
-  return `${n("EVIDENCE_MATCH")} vector · ${n("KEYWORD_CRITICAL_MATCH")} tag · ${n("CAUSAL_ROOT_EVENT", "CAUSAL_CHILD_EVENT")} causal`;
-}
+const fellBack = failed => failed && failed.length ? "The main AI service was unavailable, so a backup was used." : null;
 function verification(report) {
   const mapped = Object.keys(report.alias_map || {}).length, unmapped = (report.unmapped_refs || []).length;
   const quotes = (report.evidence_citations || []).length, bad = (report.unverified_quotes || []).length;
@@ -370,26 +312,17 @@ function verification(report) {
     replaced: guard ? guard.quote_fallbacks.length : 0, written: guard ? guard.model_quotes : 0 };
 }
 function savedStages(data) {
-  const { report } = data, meta = report.meta || {}, latency = meta.latency || {}, v = verification(report);
+  const { report } = data, meta = report.meta || {}, v = verification(report), seconds = meta.latency?.total_s;
   const total = data.total_events_in_project, filtered = data.filtered_events_count;
-  stage(0, "done", `${total} → ${filtered} messages`, `${noise(total, filtered)} noise reduced`,
-    latency.filter_s !== undefined && secs(latency.filter_s));
-  stage(1, "done", secs((latency.embedding_s || 0) + (latency.sql_s || 0)),
-    `Embedding ${secs(latency.embedding_s)} · SQL ${secs(latency.sql_s)}`,
-    hitText(meta.hits) || `${meta.context_items ?? "—"} context items`);
-  stage(2, "done", secs(latency.llm_s), meta.token_savings_pct === undefined || meta.token_savings_pct === null
-    ? "Token savings not recorded" : `~${percent(meta.token_savings_pct)} token savings (est.)`, meta.model,
-    meta.llm && tokens(meta.llm.prompt_tokens, meta.llm.output_tokens), ...fellBack(meta.llm?.failed));
-  stepLedger(meta.steps);
-  stage(3, v.pct === 100 ? "done" : "failed", v.pct === null ? "No citations"
-    : v.pct === 100 ? "Sources exist" : `${percent(v.pct)} of sources exist`,
-    `${v.mapped} references · ${v.quotes} verbatim quotes`,
-    v.replaced > 0 && `${v.replaced} of ${v.written} model quotes replaced with source text`,
-    "Meaning not checked: read the sources");
-  timing(latency);
-  const saving = meta.token_savings_pct;
-  $("how-summary").textContent = `${filtered} of ${total} messages read, ${noise(total, filtered)} noise removed, ` +
-    (saving === undefined || saving === null ? "" : `about ${percent(saving)} fewer tokens, `) + `${secs(latency.total_s)} in total.`;
+  stage(0, "done", `${total} messages`);
+  stage(1, "done", `${filtered} relevant`);
+  stage(2, "done", "Done", fellBack(meta.llm?.failed));
+  stage(3, v.pct === 100 ? "done" : "failed", v.pct === null ? "No sources cited"
+    : v.pct === 100 ? "All sources exist" : `${percent(v.pct)} of sources exist`,
+    `${v.mapped} references · ${v.quotes} exact quotes`,
+    v.replaced > 0 && `${v.replaced} of ${v.written} AI quotes replaced with the original text`,
+    "Still check that each source supports its sentence");
+  $("how-summary").textContent = `Used ${filtered} of ${total} messages` + (seconds ? `, finished in ${Math.round(seconds)} seconds.` : ".");
 }
 
 /* ---------- shared building blocks ---------- */
@@ -629,7 +562,6 @@ function parseRoute() {
   return { page: "missing", bad: raw };
 }
 function route() {
-  if (state.locked) return;
   const r = parseRoute();
   if (state.running && r.code && r.code !== state.code) { location.replace(`#/p/${state.code}/case`); return; }
   if (r.code && !proj(r.code)) { r.bad = r.code; r.page = "missing"; delete r.code; }
@@ -697,8 +629,8 @@ const trustLine = d => {
   return el("p", { className: "trust" + (v.pct === 100 ? "" : " warn") },
     edited ? `Conclusion corrected by ${edited}; the citation check covers the AI text only. ` : "", v.pct === 100
     ? `✓ All ${v.mapped} source references and ${v.quotes} quotes exist in the stored messages. ` +
-      (v.replaced ? `${v.replaced} of the model's ${v.written} quotes did not match and were replaced with source text. ` : "") +
-      "Code has not checked that each source supports its sentence."
+      (v.replaced ? `${v.replaced} of the AI's ${v.written} quotes did not match and were replaced with the original text. ` : "") +
+      "Still check that each source supports its sentence."
     : v.pct === null ? "This report cites no sources. Verify it by hand before using it."
     : `Only ${percent(v.pct)} of citations could be verified. Check the sources before using this.`);
 };
@@ -766,10 +698,10 @@ async function timelinePage() {
       pick("Type", "type", [["", "All types"], ...types.map(t => [t, words(t)])]),
       pick("Person", "actor", [["", "Everyone"], ...hist.actors.map(a => [a, a])]),
       date("From", "from"), date("To (included)", "to")),
-    note(`${hist.events.length} of ${hist.total} messages, oldest first. Noise left out. Everything here is read from stored messages.`),
-    hist.events.length ? table(["When", "From", "Source", "Type", "Summary", "Message ID", ""], hist.events.map(e =>
+    note(`${hist.events.length} of ${hist.total} messages, oldest first. Unrelated messages are left out.`),
+    hist.events.length ? table(["When", "From", "Source", "Type", "Summary", ""], hist.events.map(e =>
       [el("span", { className: "date" }, when(e.occurred_at)), e.actor_name || "Unknown", words(e.source_channel), words(e.event_type),
-        e.summary || "—", el("span", { className: "muted" }, e.external_event_id), viewButton(e.id)]))
+        e.summary || "—", viewButton(e.id)]))
       : el("p", { className: "muted" }, "No messages match."),
     hist.events.length < hist.total ? el("button", { style: "margin-top:10px", onclick: async e => {
       e.target.disabled = true;
@@ -796,9 +728,9 @@ function evidencePage() {
           return [badge(a), when(e.occurred_at), words(e.source_channel), e.actor_name || "Unknown",
             e.actor_role ? roles[e.actor_role] || e.actor_role : "—", e.summary || "—"];
         }))),
-      panel("Noise filtered by source", "rec", note(`${data.total_events_in_project} messages in the project at run time, ` +
-          `${data.filtered_events_count} sent to the model. Counts by source cover messages up to the report's date.`),
-        table(["Source", "All messages", "Noise", "Kept", "Cited"], data.channels.map(c =>
+      panel("Messages by source", "rec", note(`${data.total_events_in_project} messages in the project at run time, ` +
+          `${data.filtered_events_count} given to the AI. Counts by source cover messages up to the report's date.`),
+        table(["Source", "All messages", "Unrelated", "Kept", "Cited"], data.channels.map(c =>
           [words(c.channel), c.total, c.noise, c.total - c.noise, byChannel(c.channel)])))];
   });
 }
@@ -939,10 +871,9 @@ function askPage() {
         a.evidence_citations && a.evidence_citations.length ? el("ul", { className: "plain" }, a.evidence_citations.map(c =>
           el("li", {}, badge(c.event_ref, a.alias_map), ` "${c.verbatim_quote}"`))) : null,
         Object.keys(a.alias_map).length ? null : el("p", { className: "warn" }, "No sources are cited. Do not rely on this answer."),
-        fellBack(a.failed).map(t => el("p", { className: "warn" }, t)),
-        note(`${a.context_items} messages retrieved. ` + (a.embed_model ? `Search: ${a.embed_model}, ${count(a.embed_tokens)} tokens. ` : "") +
-          (a.model ? `Answer: ${a.model}, ${tokens(a.input_tokens, a.output_tokens)}. ` : "") + "AI-written; answers are not saved."))),
-      note("Answers use only retrieved messages and cite them. Click a reference to read the original.")];
+        fellBack(a.failed) && note(fellBack(a.failed)),
+        note("AI-written. Answers are not saved."))),
+      note("Answers use only this project's messages and cite them. Click a reference to read the original.")];
   });
 }
 
@@ -950,7 +881,7 @@ function askPage() {
 function sourcesPage() {
   fill("sources", async () => {
     const rows = await api(`/api/projects/${state.code}/sources`);
-    return [table(["Source", "Stored", "Noise (filtered out)", "Kept", "Latest message"],
+    return [table(["Source", "All messages", "Unrelated (left out)", "Kept", "Latest message"],
         rows.map(c => [words(c.channel), c.total, c.total ? `${c.noise} (${percent(100 * c.noise / c.total)})` : 0, c.kept,
           el("span", { className: "date" }, when(c.last_at))])),
       note("Messages are loaded from the project's exported emails, chats, tickets and meeting notes. There are no live connections to mail or chat systems.")];
@@ -998,7 +929,7 @@ async function run() {
   if (state.data?.workflow.approved_at &&
       !confirm("This starts a new report. The check and owner of the current one will not carry over. Continue?")) return;
   showError(""); setRunning(true); state.load++;
-  resetStages(); clearCase(); $("provenance").textContent = "Investigating. Search runs on this computer; the report model may be a cloud service (see Settings).";
+  resetStages(); clearCase(); $("provenance").textContent = "Investigating. The relevant messages are sent to a cloud AI service, which writes the report.";
   $("how-summary").textContent = "Running now.";
   let current = 0, since = Date.now();
   const tick = () => stage(current, "running", `${Math.round((Date.now() - since) / 1000)}s`, "running");
@@ -1019,16 +950,13 @@ async function run() {
       for (const line of lines) {
         const m = JSON.parse(line);
         if (m.stage === "error") throw new Error(m.error);
-        if (m.stage === "ingest") advance(`${m.total_events} messages`, "noise filter applied", secs(m.duration_s));
+        if (m.stage === "ingest") advance(`${m.total_events} messages`);
         if (m.stage === "retrieval") {
-          stage(0, "done", `${m.total_events} → ${m.filtered_events} messages`, `${noise(m.total_events, m.filtered_events)} noise reduced`);
-          advance(secs(m.embedding_s + m.sql_s), `Embedding ${secs(m.embedding_s)} · SQL ${secs(m.sql_s)}`, hitText(m.hits),
-            m.embed_model && `${m.embed_model}: ${count(m.embed_tokens)} tokens`);
+          advance(`${m.filtered_events} relevant`);
           showEarly(m.ledger);
         }
-        if (m.stage === "synthesis") advance(secs(m.llm_s), m.token_savings_pct === null ? null : `~${percent(m.token_savings_pct)} token savings (est.)`,
-          m.model, m.model && tokens(m.input_tokens, m.output_tokens), ...fellBack(m.failed));
-        if (m.stage === "guard") advance("checked", "sources and quotes exist; meaning not checked");
+        if (m.stage === "synthesis") advance("Done", fellBack(m.failed));
+        if (m.stage === "guard") advance("All sources exist", "Still check that each source supports its sentence");
         if (m.stage === "done") finished = true;
       }
     }
@@ -1059,16 +987,6 @@ $("drawer").onclick = e => { if (e.target === $("drawer")) { const r = $("drawer
 $("search").oninput = dashboardPage;
 $("statusf").onchange = dashboardPage;
 $("escf").onchange = dashboardPage;
-
-$("login").onsubmit = async e => {
-  e.preventDefault();
-  const fail = text => { $("login-error").textContent = text; $("login-error").hidden = false; };
-  try {
-    const response = await fetch("/api/login", post({ code: $("code").value }));
-    if (response.ok) return location.reload();
-    fail((await response.json()).error);
-  } catch { fail("Cannot reach the server."); }
-};
 
 resetStages();
 Promise.all([api("/api/scenarios"), api("/api/projects")]).then(([cases, projects]) => {

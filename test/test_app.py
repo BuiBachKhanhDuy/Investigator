@@ -18,9 +18,10 @@ QUESTION = {"project_code": "INV-001", "question": "Who promised it?"}
 
 
 @contextlib.contextmanager
-def server(code=""):
-    saved, app.ACCESS_CODE = app.ACCESS_CODE, code  # a code set in .env must not lock the other tests out
+def server(hosted=False):
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+    if hosted:  # what HOST=0.0.0.0 looks like to the handler, without opening this computer to the network
+        httpd.server_address = ("0.0.0.0", httpd.server_port)
     app.Handler.log_message = lambda *a: None
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
@@ -32,7 +33,6 @@ def server(code=""):
         response = conn.getresponse()
         text = response.read().decode()
         conn.close()
-        call.cookie = response.getheader("Set-Cookie")
         kind = response.getheader("Content-Type", "")
         return response.status, json.loads(text) if kind.startswith("application/json") else text
 
@@ -42,40 +42,14 @@ def server(code=""):
     finally:
         httpd.shutdown()
         httpd.server_close()
-        app.ACCESS_CODE = saved
 
 
-def test_login():
-    with server("open sesame") as call:
-        assert call("/")[0] == 200, "the page itself is open: it holds no data"
-        for path in ("/api/projects", "/api/settings", "/api/reports/INV-001", "/nope"):
-            assert call(path)[0] == 401, path
-        assert call("/api/ask", QUESTION)[0] == 401 and call("/api/workflow", {"id": "x", "action": "approve"})[0] == 401
-        assert call("/api/login", {"code": "nope"})[0] == 401 and call.cookie is None
-        assert call("/api/login", {"code": ""})[0] == 400
-        assert call("/api/login", {"code": "open sesame"})[0] == 200
-        cookie = call.cookie
-        assert "HttpOnly" in cookie and "SameSite=Strict" in cookie and "Secure" not in cookie
-        session = {"Cookie": cookie.split(";")[0]}
-        assert call("/api/projects", None, session)[0] == 200 and call("/api/settings", None, session)[0] == 200
-        assert call("/api/projects", None, {**session, "Host": "demo.example.com"})[0] == 200, "a hosted app has its own name"
-        name, token = session["Cookie"].split("=")
-        stamp, mac = token.split(".")
-        assert call("/api/projects", None, {"Cookie": f"{name}={stamp}.{'0' * len(mac)}"})[0] == 401, "forged"
-        assert call("/api/projects", None, {"Cookie": f"{name}={int(stamp) + 1}.{mac}"})[0] == 401, "time changed"
-        assert call("/api/projects", None, {"Cookie": f"{name}={app.session_token(1)}"})[0] == 401, "expired"
-        assert call("/api/projects", None, {"Cookie": "session=é"})[0] == 401
-        secure = {"X-Forwarded-Proto": "https"}
-        assert call("/api/login", {"code": "open sesame"}, secure)[0] == 200 and "; Secure" in call.cookie
-        app.FAILS[:] = []
-        try:
-            for _ in range(10):
-                assert call("/api/login", {"code": "no"})[0] == 401
-            assert call("/api/login", {"code": "open sesame"})[0] == 429, "too many wrong codes, even the right one waits"
-        finally:
-            app.FAILS[:] = []
-    with server("") as call:
-        assert call("/api/projects")[0] == 200 and call("/api/login", {"code": "x"})[0] == 200 and call.cookie is None
+def test_hosted_app_is_open():
+    with server(hosted=True) as call:
+        for path in ("/", "/api/projects", "/api/reports/INV-001"):
+            assert call(path, None, {"Host": "demo.example.com"})[0] == 200, path
+    with server() as call:
+        assert call("/api/projects", None, {"Host": "demo.example.com"})[0] == 403, "run locally, only local names work"
 
 
 def counts():
@@ -271,6 +245,8 @@ def test_investigation_stream():
     def fake(conn, project_code, complaint, reference_date, progress):
         if project_code == "BAD":
             raise ValueError("unknown project BAD")
+        if project_code == "DOWN":
+            raise RuntimeError("no model could answer: gemini: 503")
         progress("ingest", total_events=3)
         return {"id": "abc"}
 
@@ -283,6 +259,8 @@ def test_investigation_stream():
             assert status == 200 and [json.loads(x)["stage"] for x in text.splitlines()] == ["ingest", "done"]
             status, text = call("/api/investigate", {**body, "project_code": "BAD"})
             assert json.loads(text) == {"stage": "error", "error": "unknown project BAD"}
+            status, text = call("/api/investigate", {**body, "project_code": "DOWN"})
+            assert json.loads(text) == {"stage": "error", "error": app.AI_DOWN}, "model names and errors stay in the log"
             with app.BUSY:
                 assert call("/api/investigate", body)[0] == 409
     finally:
@@ -304,7 +282,7 @@ def test_ask():
             body = {"project_code": "INV-001", "question": "Who promised it?"}
             assert call("/api/ask", body)[1]["answer"] == "Dana [E1]."
             assert call("/api/ask", {**body, "project_code": "BAD"})[0] == 400
-            assert call("/api/ask", {**body, "question": "boom"})[0] == 502
+            assert call("/api/ask", {**body, "question": "boom"}) == (502, {"error": app.AI_DOWN})
             assert call("/api/ask", {**body, "question": " "})[0] == 400
             with app.BUSY:
                 assert call("/api/ask", body)[0] == 409
@@ -357,6 +335,7 @@ def test_export():
             text = app.report_markdown(conn, code)
             assert text.startswith("# Investigation report") and "## 7. Next actions" in text, code
             assert "## Sources" in text and "- [E" in text, "every cited ref is listed under Sources"
+            assert "token" not in text.lower() and "pgvector" not in text, "the download is for Customer Success"
             assert "(AI-written)" in text and "approved by a person" in text
         who_section = text.split("## 2. Who was involved (from records)")[1].split("##")[0]
         assert "(" in who_section, "people are listed with their role"

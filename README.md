@@ -1,6 +1,6 @@
 # The Investigator
 
-**Live demo:** https://investigator-iu72.onrender.com (login code sent with the submission; the free host sleeps when idle, so the first load can take about a minute).
+**Live demo:** https://investigator-iu72.onrender.com (no login; the free host sleeps when idle, so the first load can take about a minute).
 
 A client escalates a complaint. The history is spread over emails, chat, tickets and meeting notes.
 The Investigator reads all of it for one project and answers: **what happened, step by step, who promised what, and where did it go wrong**, with every claim linked to the original message.
@@ -53,8 +53,8 @@ To rebuild the data from the raw messages instead (spends API quota):
 
 ## Put it online
 
-Set these as environment variables on the host: the `DB_*` and API key values from `.env.example`, `ACCESS_CODE` (any secret), `HOST=0.0.0.0` and its `PORT`. Start command: `python app.py`.
-The app refuses to listen beyond the local computer without an `ACCESS_CODE`. Everything except the login page needs the code.
+Set these as environment variables on the host: the `DB_*` and API key values from `.env.example`, `HOST=0.0.0.0` and its `PORT`. Start command: `python app.py`.
+There is no login: anyone with the link can read the data, run the AI and change case records. Use it only with made-up data.
 
 ## Tests
 

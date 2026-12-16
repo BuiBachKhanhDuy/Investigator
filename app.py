@@ -1,18 +1,14 @@
 """Live-demo web UI (Step 7): stored reports, live investigations with stage progress, evidence drawer.
 
 python app.py [--port 8000]   # then open http://127.0.0.1:8000
-Stdlib HTTP only, served to this computer only. Writer models: llm.py; embeddings: embed.py.
+Stdlib HTTP only. No login: on a host (HOST=0.0.0.0) anyone with the link can use it. Writer models: llm.py; embeddings: embed.py.
 """
 from __future__ import annotations
 
 import argparse
-import hashlib
-import hmac
 import json
 import os
-import secrets
 import threading
-import time
 import traceback
 import uuid
 from datetime import date, datetime, timezone
@@ -31,33 +27,14 @@ CHECKS = ("cause", "promises", "issues", "actions")  # what a person confirms be
 PROMISE_STATUSES = ("PENDING", "KEPT", "DELAYED", "BROKEN", "CANCELLED")
 MIGRATION = "ALTER TABLE commitments ADD COLUMN IF NOT EXISTS review JSONB"  # for databases made before reviews
 MAX_BODY = 256 * 1024  # far above the longest field, a 4,000-character complaint
+AI_DOWN = "The AI could not give a usable answer. Try again in a minute."
 BUSY = threading.Lock()  # one GPU and a per-minute token quota: one model job at a time
-ACCESS_CODE = os.environ.get("ACCESS_CODE") or ENV.get("ACCESS_CODE", "")  # empty: no login, for use on this computer only
-SESSION_KEY = secrets.token_bytes(32)  # new at every start, so a restart signs everyone out and a cookie cannot be used to guess the code
-SESSION_SECONDS = 12 * 3600
-FAILS: list[float] = []  # when wrong codes were entered in the last minute
 
 
 class HttpError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
         self.status = status
-
-
-def session_token(now: float | None = None) -> str:
-    stamp = str(int(time.time() if now is None else now))
-    return f"{stamp}.{hmac.new(SESSION_KEY, stamp.encode(), hashlib.sha256).hexdigest()}"
-
-
-def signed_in(cookie_header: str) -> bool:
-    """True when the Cookie header carries a session this server issued less than SESSION_SECONDS ago."""
-    for part in cookie_header.split(";"):
-        name, _, value = part.strip().partition("=")
-        if name == "session":
-            stamp, _, mac = value.partition(".")
-            right = hmac.new(SESSION_KEY, stamp.encode(), hashlib.sha256).hexdigest()
-            return stamp.isdigit() and hmac.compare_digest(mac.encode(), right.encode()) and time.time() - int(stamp) < SESSION_SECONDS
-    return False
 
 
 def scenarios() -> list[dict]:
@@ -439,10 +416,6 @@ def report_markdown(conn, code: str) -> str:
                       for i in open_issues]) if "issues" in r else new,
              "", "## 7. Next actions (AI-written suggestions)", bullets(r["next_actions"]) if "next_actions" in r else new, "",
              "## Not settled by the evidence", bullets(r["missing_information"]) if "missing_information" in r else new, "",
-             "## How this report was produced",
-             bullets(f"{s['step']}: {s['model'] or s['engine']}; tokens in {'not recorded' if s['input_tokens'] is None else s['input_tokens']}, "
-                     f"out {'not recorded' if s['output_tokens'] is None else s['output_tokens']}"
-                     for s in r.get("meta", {}).get("steps", [])) if r.get("meta", {}).get("steps") else new, "",
              "## Sources"]
     for alias, event_id in r.get("alias_map", {}).items():
         e = events.get(event_id, {})
@@ -534,12 +507,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_safely(self, action) -> None:
         try:
-            # without a login code only this computer may use it: refuse other Host names (DNS rebinding)
-            if not ACCESS_CODE and self.headers.get("Host", "").rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
+            # run on this computer, it answers only to local names (DNS rebinding); a host has its own name
+            if self.server.server_address[0] == "127.0.0.1" and self.headers.get("Host", "").rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
                 raise HttpError(403, "local access only")
-            # the page itself carries no data, so it is served to everyone; every other path needs the code
-            if ACCESS_CODE and urlsplit(self.path).path not in ("/", "/api/login") and not signed_in(self.headers.get("Cookie", "")):
-                raise HttpError(401, "login required")
             action()
         except HttpError as err:
             self.send(err.status, {"error": str(err)})
@@ -599,25 +569,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, "body must be a JSON object")
         return body
 
-    def login(self) -> None:
-        code = text_field(self.body(), "code", 200)
-        if not ACCESS_CODE:  # no login is set up: nothing to enter
-            return self.send(200, {"ok": True})
-        now = time.time()
-        FAILS[:] = [t for t in FAILS if now - t < 60]
-        # shortcut: counted for everyone, not per address (behind a proxy every address is the proxy's); wrong codes from one
-        # person can lock the others out for a minute. Upgrade to per-address when a real client address is available.
-        if len(FAILS) >= 10:
-            raise HttpError(429, "too many wrong codes; wait a minute")
-        if not hmac.compare_digest(code.encode(), ACCESS_CODE.encode()):
-            FAILS.append(now)
-            raise HttpError(401, "wrong code")
-        secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
-        self.send(200, {"ok": True}, cookie=f"session={session_token()}; Max-Age={SESSION_SECONDS}; Path=/; HttpOnly; SameSite=Strict{secure}")
-
     def post(self) -> None:
-        if self.path == "/api/login":
-            return self.login()
         human = {"/api/workflow": update_workflow, "/api/commitments/review": review_commitment,
                  "/api/commitments/add": add_commitment}
         if self.path in human:  # no model involved, so it does not wait for BUSY
@@ -650,7 +602,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as err:
             raise HttpError(400, str(err)) from err
         except RuntimeError as err:
-            raise HttpError(502, str(err)) from err
+            traceback.print_exc()  # names the models and their errors: for the log, not the user
+            raise HttpError(502, AI_DOWN) from err
         self.send(200, result)
 
     def run_investigation(self, project_code: str, complaint: str, reference_date: str | None) -> None:
@@ -671,8 +624,11 @@ class Handler(BaseHTTPRequestHandler):
             with connect() as conn:
                 result = investigate(conn, project_code, complaint, reference_date, progress=line)
             line("done", id=result["id"])
-        except (RuntimeError, ValueError) as err:
+        except ValueError as err:
             line("error", error=str(err))
+        except RuntimeError:
+            traceback.print_exc()
+            line("error", error=AI_DOWN)
         except Exception:
             traceback.print_exc()
             line("error", error="server error; see the terminal running app.py")
@@ -687,10 +643,6 @@ def main() -> None:
         conn.execute(MIGRATION)
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"The Investigator: http://{args.host}:{args.port}  (Ctrl+C to stop)")
-    if args.host != "127.0.0.1" and not ACCESS_CODE:
-        raise SystemExit("Refusing to listen beyond this computer without ACCESS_CODE.")
-    if not ACCESS_CODE:
-        print("No ACCESS_CODE set: there is no login. Use only on this computer.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
