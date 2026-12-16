@@ -127,6 +127,37 @@ def test_handoff_names_nobody():
     assert "Suggested actions" in dom and "Owns the" not in dom and "Who should handle" not in dom
 
 
+def test_draft_is_shown_for_editing():
+    """Press "Draft client reply" on a handed-off case, with a fake writer."""
+    exe = browser()
+    if not exe:
+        print("skipped: no Chrome or Edge found")
+        return
+    real = app.stored_report, app.client_draft, app.INDEX
+    app.stored_report = lambda conn, code: {**real[0](conn, code), "status": "INVESTIGATING", "gate": {"unchecked": 0, "stale": False},
+                                            "workflow": {"approved_at": "2026-12-15T00:00:00+00:00", "approved_by": "Tester", "owner": "Tester"}}
+    written = []
+    app.client_draft = lambda conn, code: written.append(code) or {"text": f"Dear client of {code}", "failed": []}
+    try:
+        with server() as call, tempfile.TemporaryDirectory() as profile:
+            page = Path(profile) / "index.html"
+            page.write_text(real[2].read_text(encoding="utf-8").replace("</body>", (
+                '<script>const press = text => [...document.querySelectorAll("#action button")].find(b => b.textContent === text).click();'
+                'setTimeout(() => press("Draft client reply"), 3000);'
+                'setTimeout(() => { const box = document.querySelector("#action textarea"); box.value += ", edited";'
+                'box.dispatchEvent(new Event("input")); window.confirm = () => false; press("Write it again"); }, 5000);'
+                'setTimeout(() => { document.title = "DRAFT " + document.querySelector("#action textarea").value; }, 7000)'
+                '</script></body>')), encoding="utf-8")
+            app.INDEX = page
+            dom = dump(exe, profile, f"http://127.0.0.1:{call.port}/#/p/INV-001/case")
+    finally:
+        app.stored_report, app.client_draft, app.INDEX = real
+    assert "<title>DRAFT Dear client of INV-001, edited</title>" in dom and len(written) == 1, "a person's changes are not overwritten unasked"
+    case = visible_pages(dom)["case"]
+    for text in ("Copy reply", "Write it again", "Nothing is sent or saved"):
+        assert text in case, (text, case[:600])
+
+
 def test_every_page_renders():
     exe = browser()
     if not exe:
@@ -147,6 +178,6 @@ def test_every_page_renders():
 
 
 if __name__ == "__main__":
-    for check in (test_every_page_renders, test_handoff_names_nobody, test_promises_show_before_the_report):
+    for check in (test_every_page_renders, test_handoff_names_nobody, test_draft_is_shown_for_editing, test_promises_show_before_the_report):
         check()
         print(f"ok {check.__name__}")

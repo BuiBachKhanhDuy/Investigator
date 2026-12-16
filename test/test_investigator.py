@@ -183,6 +183,34 @@ def test_answer_question():
     assert out["unverified_quotes"] == []
 
 
+def test_draft_reply():
+    report = {"root_cause": {"summary": "Daniel Nguyen told Sarah all was green [E1, E2]. Mark left. Linda is the "
+                                         "interim owner. No item establishes fault or intent. No item shows that Mark deleted it [E4].",
+                             "contributing_factors": ["Late (E3)"], "communication_gaps": ["No evidence shows the estimate being shared"]},
+              "causal_timeline": [{"occurred_at": "2026-12-01T10:00:00+00:00", "summary": "Daniel wrote that 4 December held."}]}
+    promises = [{"description": "ask Linda for the UAT build", "due_date": "2026-12-11", "overdue": False},
+                {"description": "Release the fallback", "due_date": "2026-12-09", "overdue": True}]
+    sent = {}
+
+    def chat(system, user, schema):
+        sent["user"] = user
+        return {"message": {"content": json.dumps({"explanation": "Daniel was late [E1]. On 1 December we said 4 December held. "
+                                                                  "It will be ready on 18 December. It was not sent to the client."})}, "failed": []}
+    real, investigator.chat = investigator.chat, chat
+    try:
+        text = investigator.draft_reply(report, "Did Mark delete it? Who is accountable?", "Finora", ["Daniel Nguyen", "Linda Ho", "Mark Pham"], promises)["text"]
+    finally:
+        investigator.chat = real
+    assert "Daniel" not in sent["user"] and "E1" not in sent["user"] and "E3" not in sent["user"], "internal names and refs never reach the model"
+    assert "Sarah" in sent["user"] and "Mark left" in sent["user"], "the client's people, and a name the client used, stay"
+    assert "owner" not in sent["user"] and "fault" not in sent["user"], "who is to blame is left to a person"
+    assert "we have no record that Mark deleted it." in sent["user"] and "we have no record of the estimate" in sent["user"]
+    assert "It was not sent to you.\n\nYou asked who is accountable: [to confirm" in text, text
+    assert text.startswith("Dear Finora team,") and text.endswith("[Your name]")
+    assert "a team member was late. On 1 December we said 4 December held. It will be ready on [check this date]." in text, text
+    assert "- Ask a team member for the UAT build: by 11 December 2026\n- Release the fallback: [new date to be confirmed]\n- [Add any" in text, text
+
+
 def test_mentioned_dates():
     said = "Due 4 December, moved to Dec 11; kickoff 2026-10-27; review 5 January; not 31 November or Mark 5."
     assert investigator.mentioned_dates(said, "2026-12-07") == [

@@ -404,12 +404,39 @@ function handoffText(data) {
     ...missedPromises(data.report).map(p => `- ${p.description} (due ${day(p.due_date)})`)].filter(x => x !== null).join("\n");
 }
 
+// kept on the case, so it survives a visit to another page; a reload drops it
+function draftBox(data) {
+  const box = el("div", {});
+  const show = () => {
+    const text = el("textarea", { rows: 18, value: data.draft.text, oninput: e => { data.draft.text = e.target.value; data.draft.edited = true; } });
+    const copy = el("button", { onclick: async () => {
+      try { await navigator.clipboard.writeText(text.value); copy.textContent = "Copied"; }
+      catch { showError("The browser blocked copying."); }
+    } }, "Copy reply");
+    box.replaceChildren(el("label", {}, el("span", {}, "Reply to the client", srcPill("ai")), text),
+      note("A draft from the approved report. Nothing is sent or saved. Check every sentence, also what it admits, and fill in the [brackets] first."),
+      ...[fellBack(data.draft.failed)].filter(Boolean).map(note), el("div", { className: "row" }, copy, write));
+    write.textContent = "Write it again";
+  };
+  const write = el("button", { onclick: async () => {
+    if (data.draft?.edited && !confirm("Write a new draft? Your changes to this one will be lost.")) return;
+    const label = write.textContent;
+    write.disabled = true; write.textContent = "Writing…"; showError("");
+    try { data.draft = await api("/api/draft", post({ project_code: data.project_code })); show(); }
+    catch (err) { write.textContent = label; showError(err.message); }
+    write.disabled = false;
+  } }, "Draft client reply");
+  if (data.draft) show(); else box.append(el("div", { className: "row" }, write));
+  return box;
+}
+
 async function act(action, extra = {}) {
   const data = state.data;
   showError("");
   try {
     await api("/api/workflow", post({ id: data.id, action, ...extra }));
     Object.assign(data, await api("/api/reports/" + data.project_code));
+    if (action === "reopen") delete data.draft;  // written from a conclusion that is being corrected
     if (state.data !== data) return;
     renderFlow(data); renderAction(data); renderTitle();
     const next = $("action").querySelector("input, select, button");
@@ -471,7 +498,8 @@ function renderAction(data) {
     });
     body = [el("h2", {}, `With ${flow.owner}`), flow.note ? el("p", {}, flow.note) : null,
       el("p", { className: "muted" }, "Nothing is sent automatically. Copy the note into chat or email."),
-      el("div", { className: "row" }, copy, button("Mark resolved", () => act("resolve"), true)), reopen];
+      el("div", { className: "row" }, copy, button("Mark resolved", () => act("resolve"), true)),
+      data.gate.stale ? draftLine(data) : draftBox(data), reopen];
   } else {
     body = [el("h2", {}, data.status === "CLOSED" ? "Case closed" : "Resolved: confirm with the client, then close"),
       el("div", { className: "row" }, button("Reopen", () => act("reopen")),

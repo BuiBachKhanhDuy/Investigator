@@ -642,6 +642,70 @@ def ask(conn, project_code: str, question: str) -> dict:
             "embed_model": search["model"], "embed_tokens": search["tokens"]}
 
 
+class Draft(BaseModel):
+    explanation: str
+
+
+DRAFT_PROMPT = """You write the explanation part of a reply to a client who escalated a problem. A person will check, edit
+and send it.
+
+- Use only the facts in the user message. They come from a report a person approved. Where its parts differ, follow
+  CONCLUSION. Add no fact, date, cause or promise of your own.
+- Write as "we", to the client ("you"). "A team member" in the facts is one of us: write "we".
+- Answer the points of the complaint in its order: what happened, what we told you, what we did late or not at all. Say it
+  plainly, apologise once, and never present the client's own request as their fault.
+- The facts are notes for our own staff. Retell them for a reader outside the company: what it meant for the project, not
+  in which tool, folder, laptop or account something was kept. No ticket numbers, no internal discussions.
+  Note: "Lee left the API guide as a draft in a private wiki and the key in Lee's own password store."
+  Reply: "Lee left before the API guide and the access details had been handed over."
+- Where the facts say "we have no record", keep those words. A missing record never proves that something did or did not
+  happen.
+- If the facts do not settle a point of the complaint, write "[to confirm: ...]" there and name what is missing. Write nothing about who is
+  accountable, next steps, a plan or a date still ahead: those are added under your text.
+- Plain text without greeting or sign-off: 2 to 4 short paragraphs with an empty line between them, at most 180 words."""
+# left out of the facts: a small model repeats them to the client whatever the prompt says
+BLAME = re.compile(r"\b(fault|intent\w*|responsib\w+|accountab\w+|owner)\b", re.I)
+NO_RECORD = re.compile(r"\bno (?:evidence|items?) (?:shows?|establish(?:es)?|indicates?)( that)?\b", re.I)
+
+
+def draft_reply(report: dict, complaint: str, client: str, team: list[str], promises: list[dict]) -> dict:
+    """A reply to the client from an approved report, for a person to edit and send. The model writes only the
+    explanation; `promises` (those made to the client and still open) become the plan here, so it cannot invent a date."""
+    # a name the client used is theirs to see; any other name of our people never reaches the model
+    names = [n for full in team if not re.search(rf"\b{re.escape(full.split()[0])}\b", complaint) for n in (full, full.split()[0])]
+    def outside(text: str) -> str:
+        text = re.sub(r"\s*[\[(][^\[\]()]*\bE\d+\b[^\[\]()]*[\])]", "", text)
+        return re.sub(rf"\b({'|'.join(map(re.escape, names))})\b", "a team member", text) if names else text
+
+    def told(text: str) -> str:
+        kept = [x for x in re.split(r"(?<=[.!?])\s+", text) if not BLAME.search(x)]
+        return NO_RECORD.sub(lambda m: "we have no record " + ("that" if m[1] else "of"), " ".join(kept))
+
+    root = report["root_cause"]
+    lines = lambda items: "\n".join(f"- {x}" for x in map(told, items) if x) or "- none"
+    facts = outside(f"CONCLUSION\n{told(root['summary'])}\n\nCAUSES\n{lines(root['contributing_factors'])}\n\n"
+                    f"COMMUNICATION GAPS\n{lines(root['communication_gaps'])}\n\nWHAT HAPPENED\n"
+                    + lines(f"{s['occurred_at'][:10]}: {s['summary']}" for s in report["causal_timeline"]))
+    user = f"COMPLAINT\n{complaint}\n\n{facts}"
+    body = chat(DRAFT_PROMPT, user, Draft)
+    day = lambda m: (int(m[2]), int(m[3])) if m[1] else (MONTHS.index((m[5] or m[6])[:3].lower()) + 1, int(m[4] or m[7]))
+    known = {day(m) for m in DATE_TEXT.finditer(user)}
+    # shortcut: the "4" of "4 and 9 December" is not checked; widen DATE_TEXT if drafts get such dates wrong
+    text = DATE_TEXT.sub(lambda m: m[0] if day(m) in known else "[check this date]",
+                         outside(Draft.model_validate_json(body["message"]["content"]).explanation.strip()))
+    text = re.sub(r"\b(to|with|by|from|told|informed) the client\b(?!['’])", r"\1 you", text)
+    if re.search(r"\b(accountab|responsib)", complaint, re.I):
+        text += "\n\nYou asked who is accountable: [to confirm: who answers for this]"
+    plan = []
+    for p in promises:
+        due = date.fromisoformat(p["due_date"])
+        what = outside(p["description"])
+        plan.append(f"- {what[:1].upper()}{what[1:]}: " + ("[new date to be confirmed]" if p["overdue"] else f"by {due.day} {due:%B %Y}"))
+    plan.append("- [Add any other date the client asked for, once the team has confirmed it]")
+    return {"text": f"Dear {client} team,\n\n{text}\n\nWhat happens next:\n" + "\n".join(plan) + "\n\nKind regards,\n[Your name]",
+            "failed": body.get("failed", [])}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", help="only this project code")

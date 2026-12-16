@@ -311,6 +311,42 @@ def test_ask():
         app.ask_project = real
 
 
+def test_client_draft():
+    real = app.stored_report, app.draft_reply
+    given, flow, gate = {}, {}, {"unchecked": 0, "stale": False}
+
+    def fake(report, complaint, client, team, promises):
+        given.update(client=client, team=team, promises=[(p["description"], p["overdue"]) for p in promises])
+        return {"text": "Dear client", "failed": []}
+
+    app.stored_report = lambda conn, code: {**real[0](conn, code), "workflow": flow, "gate": gate}
+    app.draft_reply = fake
+    try:
+        with server() as call:
+            body = {"project_code": "INV-002"}
+            assert call("/api/draft", body)[0] == 409 and not given, "no reply from a report nobody approved"
+            flow["approved_at"] = "2026-12-15T00:00:00+00:00"
+            gate["stale"] = True
+            assert call("/api/draft", body)[0] == 409 and not given, "nor from one whose promises changed since"
+            gate["stale"] = False
+            assert call("/api/draft", body) == (200, {"text": "Dear client", "failed": []})
+            assert given["client"] == "PayNova" and "Ryan Vo" in given["team"] and "Priya Shah" not in given["team"]
+            # the health check due 16 December was promised to a colleague, not to the client
+            assert given["promises"] == [("Release the fallback to staging", True)], given["promises"]
+            assert call("/api/draft", {"project_code": "INV-001"})[0] == 200 and given["promises"] == [("deliver the UAT build", False)]
+            assert call("/api/draft", {"project_code": "NOPE"})[0] == 404 and call("/api/draft", {})[0] == 400
+            with app.BUSY:
+                assert call("/api/draft", body)[0] == 409
+
+            def down(*args):
+                raise RuntimeError("no model could answer")
+
+            app.draft_reply = down
+            assert call("/api/draft", body) == (502, {"error": app.AI_DOWN})
+    finally:
+        app.stored_report, app.draft_reply = real
+
+
 def test_page_data():
     from datetime import date, timedelta
     now = date(2026, 12, 10)

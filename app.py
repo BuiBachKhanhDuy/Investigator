@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 import embed as embedder
 from db import DATA, ENV, ROOT, connect
 from ingest import parse_ts
-from investigator import ALIAS, ask as ask_project, investigate, is_overdue, open_promises, reference_time
+from investigator import ALIAS, ask as ask_project, draft_reply, investigate, is_overdue, open_promises, reference_time
 from llm import CHAIN, KEYS, provider
 
 INDEX = ROOT / "web" / "index.html"
@@ -179,6 +179,22 @@ def update_workflow(conn, body: dict) -> dict:
                  (status, json.dumps(flow), key))
     conn.commit()
     return {"status": status, "workflow": flow}
+
+
+def client_draft(conn, code: str) -> dict:
+    """A reply to the client, written from the approved report. Nothing is saved or sent."""
+    project_id, _, client, _ = project_row(conn, code)
+    data = stored_report(conn, code)
+    if not data["workflow"].get("approved_at") or data["gate"]["stale"]:
+        raise HttpError(409, "a person has to approve the report before a reply is drafted from it")
+    # a promise between colleagues is not the client's to read
+    to_client = {(event, text) for event, text in conn.execute(
+        "SELECT c.source_event_id::text, c.description FROM commitments c JOIN actors a ON a.id = c.promised_to "
+        "WHERE c.project_id = %s AND a.role = 'CLIENT'", (project_id,))}
+    promises = [p for p in data["report"]["promises_ledger"] if p["side"] == "team" and p["status"] == "PENDING"
+                and p["due_date"] and (p["event_id"], p["description"]) in to_client]
+    team = [name for name, in conn.execute("SELECT full_name FROM actors WHERE role <> 'CLIENT'")]
+    return draft_reply(data["report"], data["complaint_text"], client, team, promises)
 
 
 def project_people(conn, project_id) -> dict:
@@ -590,7 +606,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/ask":
             body = self.body()
             args = (text_field(body, "project_code", 50), text_field(body, "question", 1000))
-            run = lambda: self.run_ask(*args)  # noqa: E731
+            run = lambda: self.run_model(ask_project, *args)  # noqa: E731
+        elif self.path == "/api/draft":
+            code = text_field(self.body(), "project_code", 50)
+            run = lambda: self.run_model(client_draft, code)  # noqa: E731
         elif self.path == "/api/investigate":
             body = self.body()
             args = (text_field(body, "project_code", 50), text_field(body, "complaint_text", 4000),
@@ -605,10 +624,10 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             BUSY.release()
 
-    def run_ask(self, project_code: str, question: str) -> None:
+    def run_model(self, work, *args) -> None:
         try:
             with connect() as conn:
-                result = ask_project(conn, project_code, question)
+                result = work(conn, *args)
         except ValueError as err:
             raise HttpError(400, str(err)) from err
         except RuntimeError as err:
