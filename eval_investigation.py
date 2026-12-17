@@ -1,4 +1,4 @@
-"""Step 5: run all 9 escalation queries through investigator.py and score them against ground truth (evaluation only).
+"""Run all 9 escalation queries through investigator.py and score them against ground truth (evaluation only).
 
 python eval_investigation.py             # 9 investigations + judge, saved to eval_runs.json
 python eval_investigation.py --resume    # only what eval_runs.json is still missing (after a failed run)
@@ -31,7 +31,7 @@ from llm import key, post, with_retry
 RUNS = ROOT / "eval_runs.json"
 JUDGE_MODEL = os.environ.get("JUDGE_MODEL", "gemini-3.8-flash")
 SECTIONS = ("root_cause", "promises_ledger", "causal_timeline", "evidence_citations")
-MODEL_SECTIONS = ("root_cause", "causal_timeline", "evidence_citations")
+MODEL_SECTIONS = ("root_cause", "causal_timeline", "evidence_citations", *inv.NOTES)
 
 
 class Verdict(BaseModel):
@@ -79,7 +79,7 @@ def report_refs(report: dict) -> list[str]:
         elif isinstance(node, str) and key not in ("verbatim_quote", "event_id"):
             found.extend(inv.ALIAS.findall(node))
 
-    walk({name: report[name] for name in MODEL_SECTIONS})
+    walk({name: report.get(name) for name in MODEL_SECTIONS})
     return found
 
 
@@ -142,7 +142,7 @@ def count_tokens(text: str) -> int:
 def shown_report(run: dict, fixtures: dict[str, str]) -> dict:
     """The model-written sections and the ledger, with each run's own [E3] aliases turned into stable message ids."""
     name = lambda m: fixtures.get(run["ids"].get(m[0]), m[0])
-    text = json.dumps({s: run["report"][s] for s in SECTIONS[:3]}, ensure_ascii=False)
+    text = json.dumps({s: run["report"][s] for s in (*SECTIONS[:3], *inv.NOTES) if s in run["report"]}, ensure_ascii=False)
     shown = json.loads(inv.ALIAS.sub(name, text))
     for item in (*shown["causal_timeline"], *shown["promises_ledger"]):
         item.pop("event_id", None)
@@ -154,7 +154,8 @@ def claims(shown: dict) -> list[str]:
     cause = shown["root_cause"]
     sentences = [s for s in re.split(r"(?<=[.!?])\s+", cause["summary"]) if s]
     return [*sentences, *cause["contributing_factors"], *cause["communication_gaps"],
-            *(f"{step['occurred_at'][:10]} {step['summary']} [{step['event_ref']}]" for step in shown["causal_timeline"])]
+            *(f"{step['occurred_at'][:10]} {step['summary']} [{step['event_ref']}]" for step in shown["causal_timeline"]),
+            *(sentence for name in inv.NOTES for sentence in shown.get(name, []))]
 
 
 def judge(case: list[dict], checks: list[dict], evidence: str, fixtures: dict[str, str]) -> None:
@@ -272,7 +273,7 @@ def score(run: dict, case: dict, fixtures: dict[str, str]) -> dict:
         ledger.setdefault(fixtures.get(p["event_id"]), []).append(p)
     matched = [f for f, c in status.items() if ledger_ok(ledger.get(f, []), c)]
     latency = report["meta"]["latency"]
-    
+
     must = set(case["retrieval_expectations"]["must_retrieve_fixture_ids"])
     return {
         **citation_scores(report, ids, set(fixtures)),
@@ -286,9 +287,9 @@ def score(run: dict, case: dict, fixtures: dict[str, str]) -> dict:
         "text_all": run["text_all"], "text_sent": run["text_sent"],
         "token_savings": pct(run["tokens_all"] - run["tokens_filtered"], run["tokens_all"]),
         "key": len(key), "key_context": sorted(key & in_context),
-        "key_cited": sorted(key & cited_fixtures([report[s] for s in MODEL_SECTIONS], ids, fixtures)),
+        "key_cited": sorted(key & cited_fixtures([report.get(s) for s in MODEL_SECTIONS], ids, fixtures)),
         "key_causal": sorted(key & cited_fixtures(causal, ids, fixtures)),
-        "key_missing": sorted(key - cited_fixtures([report[s] for s in MODEL_SECTIONS], ids, fixtures)),
+        "key_missing": sorted(key - cited_fixtures([report.get(s) for s in MODEL_SECTIONS], ids, fixtures)),
         "must": len(must), "must_got": len(must & in_context),
         "forbidden_got": len(in_context & set(case["retrieval_expectations"]["must_not_retrieve_fixture_ids"])),
         "signal_in_context": len(in_context & set(case["expected_signal_fixture_ids"])), "context_events": len(in_context),

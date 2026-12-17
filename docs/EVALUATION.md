@@ -1,6 +1,6 @@
 # How The Investigator was measured
 
-Measured on 15 December 2026, from zero: new databases, no cached model answers, current code. These numbers replace every earlier one.
+Measured on 15 December 2026, from zero: new databases, no cached model answers. The report step was then changed and measured again on 17 December: see [the update](#update-17-december-2026). Sections without a date describe 15 December.
 
 ## Summary
 
@@ -8,6 +8,34 @@ Measured on 15 December 2026, from zero: new databases, no cached model answers,
 - **What the report leaves out is the weak point.** Of the facts an expert report should contain, 44% are fully stated, 24% partly and 32% are missing.
 - **The gap is mostly in the writing, not the search.** In 74% of the misses the deciding message had been given to the model, which did not use it.
 - **A person still has to review.** 3 of 36 reports reached a conclusion the evidence does not allow.
+
+## Update, 17 December 2026
+
+**What changed.** The writer left out facts that are not causes (see "Why it misses what it misses"). It now fills two more parts before it names a cause: `ruled_out` (suspects cleared, and what was done as agreed) and `current_state` (how far each fix has come). Code drops an entry that points at no real message and puts the message's own date in front of the text. The conclusion is asked for in two pieces, the main cause and the answers to the complaint. Code also corrects a year that no message contains.
+
+**Result.** Live data, main writer, `gemini-3.5-flash` as the only judge.
+
+| | 15 December (9 reports) | 17 December (8 reports) |
+|---|---|---|
+| Expected facts fully stated | 18 / 45 (40%) | **24 / 40 (60%)** |
+| Partly stated | 12 (27%) | 14 (35%) |
+| Missing | 15 (33%) | **2 (5%)** |
+| Sentences fully backed by messages | 151 / 157 (96%) | 194 / 197 (98%) |
+| Forbidden conclusions | 1 / 27 | 0 / 24 |
+| Key messages cited | 42 / 69 (61%) | 44 / 63 (70%) |
+| Promise ledger correct | 36 / 39 | 32 / 35 |
+| Time per report, median and longest | 6.0 s, 11.8 s | 8.0 s, 13.7 s |
+| Tokens per report, in and out | 5,400 / 1,800 | 5,800 / 2,300 |
+
+**How to read it.**
+
+- **The gain is probably overstated.** The new wording was written while reading reports on these same 9 complaints. There is no unseen set.
+- **One report is missing.** Gemini was overloaded and then out of free quota, so the second Finora wording was not written. The ledger row is lower only because of that.
+- **6 of the 40 verdicts were settled by reading.** The scorer prints them as "unproven" because the judge joined the date and the sentence of a timeline step into one quote, or gave no quote. The AI assistant that ran this evaluation read those three reports: 3 facts are fully stated and 3 partly, as the judge said. The raw file shows the scorer's own count: 21, 11, 2 and 6 unproven.
+- **Four earlier wordings were tried and not kept.** They fully stated 30 of 45, 26 of 45, 26 of 40 and 27 of 45 facts. The first blamed a side issue in 4 places, and the fourth wrote a one-sentence conclusion in most reports.
+- **Still open:** the provider's outage notice is not found, the wrong promise tag appears in 1 of 2 Finora reports, and 2 of 8 conclusions carry no source numbers.
+
+Scores and reports: [eval_2026-12-17/](eval_2026-12-17/).
 
 ## What was measured
 
@@ -116,10 +144,10 @@ By case, facts fully stated: INV-001 36 of 60, INV-003 31 of 60, **INV-002 12 of
 
 1. ~~Correct or regenerate the live INV-001 report.~~ Done: see "Live demo state".
 2. Match a timeline step to the right promise when one message holds several.
-3. Ask the writer for two short extra parts, "ruled out" and "where things stand now", then measure again. This targets the largest group of misses.
+3. ~~Ask the writer for two short extra parts, "ruled out" and "where things stand now", then measure again.~~ Done on 17 December: see the update above.
 4. Have a person check a sample of the verdicts.
 
-Items 2 to 4 have not been done yet.
+Items 2 and 4 have not been done yet.
 
 ## Live demo state (15 December 2026, after the measurements)
 
@@ -127,7 +155,7 @@ The 23 saved reports on the live database were replaced by 3 new ones, one per p
 
 ## Files and how to repeat it
 
-The results are in [eval_2026-12-15/](eval_2026-12-15/):
+The results of 15 December are in [eval_2026-12-15/](eval_2026-12-15/), those of 17 December in [eval_2026-12-17/](eval_2026-12-17/) (`scores.txt` and `runs.zip`):
 
 | File | Content |
 |---|---|

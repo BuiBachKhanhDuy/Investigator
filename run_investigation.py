@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections import Counter
 
 from psycopg import RawCursor  # keeps the $1..$4 placeholders of the .sql file
 
@@ -68,7 +67,7 @@ def main() -> None:
             vocab_vecs = embed_vocabulary(vocabulary)
             texts = [esc["complaint_text"], *esc["client_vocabulary_variants"]]
             labels = ["complaint"] + [f"variant{i}" for i in range(1, len(texts))]
-            reference = esc["reference_date"] + "T23:59:59Z"
+            reference = esc["reference_date"] + "T23:59:59+07:00"
 
             for label, text, vector in zip(labels, texts, embed(texts, query=True)):
                 tags = extract_tags(text, vector, vocab_vecs)

@@ -17,13 +17,13 @@ import re
 import time
 import uuid
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, TypeAdapter
 
-from db import DATA, ENV, ROOT, connect
+from db import DATA, ENV, LOCAL, ROOT, connect, end_of_day
 
 MODEL = os.environ.get("EXTRACTOR_MODEL", "gemini-3.5-flash-lite")
 PROMPT_VERSION = "v1.0"
@@ -233,16 +233,18 @@ def extract(events: list[dict], projects: dict) -> None:
             ok = parent and parent is not e and parse_ts(parent["occurred_at"]) <= parse_ts(e["occurred_at"])
             e["parent"] = parent if ok and parent["n"] < e["n"] else None
 
+
 def due_date(value: str | None, occurred_at: str) -> datetime | None:
     if not value:
         return None
     try:
-        due = parse_ts(value[:10] if "T00:00:00" in value else value)
+        if len(value) == 10 or "T00:00:00" in value:  # a date only; models also return it as midnight
+            due = end_of_day(date.fromisoformat(value[:10]))
+        else:
+            due = parse_ts(value)
     except ValueError:
         return None
-    if len(value) == 10 or "T00:00:00" in value:  # date only (models also return it as midnight): end of that business day (dataset business hours are UTC+7)
-        due = due.replace(hour=16, minute=59)
-    due = due if due.tzinfo else due.replace(tzinfo=timezone.utc)
+    due = due if due.tzinfo else due.replace(tzinfo=LOCAL)
     return due if due >= parse_ts(occurred_at) else None
 
 
@@ -325,7 +327,7 @@ def guard(result: ProjectPass2Result, times: list[datetime], known: dict = {}) -
 
 def guard_promises(found: list[Promised], messages: list[tuple], people: dict) -> list[dict]:
     """Drop or weaken what the records cannot support. messages: (event id, time) in E1.. order; people: name -> id."""
-    deadline = parse_ts(REFERENCE_DATE + "T23:59:59Z")
+    deadline = end_of_day(date.fromisoformat(REFERENCE_DATE))
     refs = {f"E{i}": i - 1 for i in range(1, len(messages) + 1)}
     out, seen = [], set()
     for p in found:
@@ -394,9 +396,9 @@ def link_project(conn, code: str, project_id, pass1: dict) -> None:
         "WHERE e.project_id = %s AND NOT e.is_noise ORDER BY e.occurred_at, e.external_event_id",
         (project_id,)).fetchall()
     index = {e[0]: i for i, e in enumerate(events)}
-    utc = timezone.utc
+    # in UTC like the raw files and Pass 1, so that both passes see the same times
     user = ("EVENTS\n" + "\n".join(
-        f"[E{i}] | {at.astimezone(utc):%Y-%m-%d %H:%M} | {channel} | {kind} | thread={thread} | "
+        f"[E{i}] | {at.astimezone(timezone.utc):%Y-%m-%d %H:%M} | {channel} | {kind} | thread={thread} | "
         f"{name or 'unknown'} ({role or '?'}) | {summary} | text: {' '.join(strip_quotes(raw).split())[:200]}"
         for i, (_, at, channel, kind, thread, summary, _, name, role, raw) in enumerate(events))
         + f"\n\nReference date: {REFERENCE_DATE}")

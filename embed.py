@@ -5,9 +5,8 @@ The two models' vectors cannot be compared, so each has its own column and one r
 from __future__ import annotations
 
 import sys
-from datetime import timezone
 
-from db import ENV, connect
+from db import ENV, LOCAL, connect
 from llm import ModelError, key, post, provider, with_retry, Failed
 
 MODELS = {"@cf/baai/bge-m3": ("embedding", 1024),  # tried in this order: name -> (events column, dimensions)
@@ -22,7 +21,7 @@ def event_text(title, at, actor, role, channel, event_type, tags, summary, paren
     """Format event metadata, summary, parent context, and raw content for embedding."""
     follows = f" Follows: {parent_summary}" if parent_summary else ""
     body = (
-        f"{at.astimezone(timezone.utc):%d %B %Y}. {actor} ({role}), {channel}, {event_type}. "
+        f"{at.astimezone(LOCAL):%d %B %Y}. {actor} ({role}), {channel}, {event_type}. "
         f"Topics: {', '.join(tags)}. {summary}{follows}\n{raw}"
     )
     return f"title: {title or 'none'} | text: {body}"
@@ -84,15 +83,6 @@ SELECT_FOR_EMBEDDING = (  # id, then event_text()'s arguments; append a WHERE cl
 )
 
 
-def migrate(conn) -> None:
-    """Databases made for the local 2560-dim model. Its vectors are dropped; embed.py rebuilds them."""
-    kind, = conn.execute("SELECT format_type(atttypid, atttypmod) FROM pg_attribute "
-                         "WHERE attrelid = 'events'::regclass AND attname = 'embedding'").fetchone()
-    if kind != f"vector({MODELS[PRIMARY][1]})":
-        conn.execute(f"ALTER TABLE events ALTER COLUMN embedding TYPE vector({MODELS[PRIMARY][1]}) USING NULL")
-    conn.execute("ALTER TABLE events ADD COLUMN IF NOT EXISTS embedding_gemini vector(1536)")
-
-
 def warm_vocabulary(conn, model: str) -> None:
     """Embed each project's topic tags now, so an investigation only has to embed the complaint."""
     from investigator import cached_vocabulary, tag_vocabulary  # here: investigator imports this module
@@ -106,7 +96,6 @@ def warm_vocabulary(conn, model: str) -> None:
 def main() -> None:
     failed = []
     with connect() as conn:
-        migrate(conn)
         if "--all" in sys.argv:
             conn.execute("UPDATE events SET " + ", ".join(f"{column} = NULL" for column, _ in MODELS.values()))
         conn.commit()

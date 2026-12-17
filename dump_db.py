@@ -34,4 +34,3 @@ if __name__ == "__main__":
     if sys.argv[1:] not in (["dump"], ["restore"]):
         raise SystemExit(__doc__)
     dump() if sys.argv[1] == "dump" else restore()
-        

@@ -11,6 +11,7 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import investigator  # noqa: E402
+from db import LOCAL  # noqa: E402
 from investigator import (Report, build_ledger, format_context, guard_report, reference_time,  # noqa: E402
                           is_overdue, open_promises, resolve_aliases, unverified_quotes)
 
@@ -27,13 +28,13 @@ def tracker(due, status="PENDING"):
 
 
 REPORT = {
-    "root_cause": {"summary": "Job failed [E1].", "contributing_factors": ["late [E2, E3]"],
+    "root_cause": {"main_cause": "", "summary": "Job failed [E1].", "contributing_factors": ["late [E2, E3]"],
                    "communication_gaps": [], "citations": ["E1", "E9"]},
     "promises_ledger": [{"description": "d", "promised_by": "A", "due_date": None, "status": "PENDING",
                          "overdue": False, "evidence_ref": "[E2]", "notes": ""}],
     "causal_timeline": [{"occurred_at": "2030-01-02", "event_ref": "E1", "role_in_chain": "root", "summary": "s"}],
     "evidence_citations": [{"event_ref": "E1", "verbatim_quote": "The job failed."}],
-    "issues": [], "next_actions": [], "missing_information": [],
+    "ruled_out": [], "current_state": [], "issues": [], "next_actions": [], "missing_information": [],
 }
 
 
@@ -103,6 +104,26 @@ def test_guard_replaces_misquotes_with_real_text():
     assert all(q and q in raw and not q.startswith(">") and "passed" not in q for q in saved), saved
     assert [f["model_quote"] for f in changes["quote_fallbacks"]] == quotes[1:] and changes["model_quotes"] == 4
     assert unverified_quotes(report, {"E1": raw}) == []
+
+
+def test_guard_dates_notes_from_the_record():
+    rows = [row(occurred_at=datetime(2030, 1, 5, 1, tzinfo=LOCAL)), row(), tracker("2030-01-05")]
+    note = lambda ref, text: {"event_ref": ref, "text": text}
+    report, log = guard_report(guarded(ruled_out=[note("[E1]", "B tested the fix [E1]."), note("E2", "A built it as agreed."),
+                                                  note("E9", "Unknown message."), note("E3", "Promise record.")]), rows)
+    assert report["ruled_out"] == ["2 Jan 2030: A built it as agreed [E2].", "5 Jan 2030: B tested the fix [E1]."], report["ruled_out"]
+    assert log["dropped_notes"] == 2 and report["current_state"] == []
+
+
+def test_guard_corrects_an_impossible_year():
+    cause = {"summary": "Due 2029-01-05, told on 5 January 2029 [E1].", "contributing_factors": ["2029 units shipped"],
+             "communication_gaps": [], "citations": []}
+    one_year = guard_report(guarded(root_cause=cause), [row()])[0]["root_cause"]
+    assert one_year["summary"] == "Due 2030-01-05, told on 5 January 2030 [E1]." and one_year["contributing_factors"] == ["2029 units shipped"]
+    quoted = guard_report(guarded(root_cause=cause), [row(raw_content="Signed in 2029.")])[0]["root_cause"]
+    assert quoted["summary"] == cause["summary"], "a year the messages mention is kept"
+    two_years = guard_report(guarded(root_cause=cause), [row(), row(occurred_at=datetime(2031, 1, 2, tzinfo=timezone.utc))])[0]
+    assert two_years["root_cause"]["summary"] == cause["summary"], "which year is meant would be a guess"
 
 
 def test_guard_timeline():
@@ -231,9 +252,10 @@ def test_written_later():
 def test_complaint_written_later_is_withheld():
     seen = []
     draft = Report.model_validate({
-        "root_cause": {"summary": "The job failed [E1].", "contributing_factors": [], "communication_gaps": [],
+        "root_cause": {"main_cause": "The disk was full [E1].", "summary": "The job failed [E1].", "contributing_factors": [], "communication_gaps": [],
                        "citations": ["E1"]},
-        "causal_timeline": [], "evidence_citations": [], "issues": [], "next_actions": [], "missing_information": []})
+        "ruled_out": [], "current_state": [], "causal_timeline": [], "evidence_citations": [], "issues": [],
+        "next_actions": [], "missing_information": []})
     conn, restore = patched([row()], [], llm=lambda system, user: (seen.append(user) or draft, {}))
     try:
         later = investigator.investigate(conn, "P", "4 January was missed.", "2030-01-03")["report"]
@@ -244,14 +266,15 @@ def test_complaint_written_later_is_withheld():
     assert "COMPLAINT\n4 January was missed." in seen[1], "on a later reference date the model sees the complaint"
     summary = later["root_cause"]["summary"]
     assert summary.startswith("The complaint describes 4 January, after the reference date 2030-01-03")
-    assert summary.endswith("The job failed [E1].")
+    assert summary.endswith("The disk was full [E1]. The job failed [E1].")
 
 
 def test_reference_time():
-    assert reference_time("2030-02-01") == ("2030-02-01", "2030-02-01T23:59:59Z")
-    assert reference_time("2030-02-01T08:30:00Z") == ("2030-02-01", "2030-02-01T08:30:00+00:00")
-    assert reference_time("2030-02-01T08:30:00")[1] == "2030-02-01T08:30:00+00:00"
-    assert reference_time(None)[0] == datetime.now(timezone.utc).date().isoformat()
+    assert reference_time("2030-02-01") == ("2030-02-01", "2030-02-01T23:59:59+07:00")
+    assert reference_time("2030-02-01T08:30:00Z") == ("2030-02-01", "2030-02-01T15:30:00+07:00")
+    assert reference_time("2030-02-01T08:30:00")[1] == "2030-02-01T08:30:00+07:00", "no zone means Vietnam time"
+    assert reference_time("2030-02-01T18:30:00Z")[0] == "2030-02-02", "already the next day in Vietnam"
+    assert reference_time(None)[0] == datetime.now(LOCAL).date().isoformat()
     for bad in ("01/02/2030", "2030-13-01", "soon"):
         try:
             reference_time(bad)
@@ -312,6 +335,8 @@ def fake_world(rows, saved):
                 out = []
             elif "IS NULL" in sql:  # messages still to embed
                 out = [(0,)]
+            elif "max(occurred_at)" in sql:
+                out = [(max(r["occurred_at"] for r in rows),)]
             elif "count(*)" in sql:
                 out = [(len(rows),)]
             elif "sum(length" in sql:
@@ -356,9 +381,9 @@ def test_kept_commitment_text_is_not_a_reference():
     kept = {**tracker("2030-01-05", "KEPT"), "promised_at": made, "summary": "Commitment (KEPT): Fix error E500 on login"}
     rows = [row(), kept, row(raw_content="Still blocked.")]
     draft = Report.model_validate({
-        "root_cause": {"summary": "Late [E1].", "contributing_factors": [], "communication_gaps": [], "citations": ["E1"]},
-        "causal_timeline": [], "evidence_citations": [], "next_actions": [], "missing_information": [],
-        "issues": [{"description": "blocked again [E3]", "status": "Open", "first_reported_ref": "E1",
+        "root_cause": {"main_cause": "", "summary": "Late [E1].", "contributing_factors": [], "communication_gaps": [], "citations": ["E1"]},
+        "ruled_out": [], "current_state": [], "causal_timeline": [], "evidence_citations": [], "next_actions": [],
+        "missing_information": [], "issues": [{"description": "blocked again [E3]", "status": "Open", "first_reported_ref": "E1",
                     "latest_update_ref": "E1", "owner": None}]})
     saved = []
     conn, restore = patched(rows, saved, llm=lambda system, user: (draft, {"prompt_tokens": 1, "output_tokens": 1}))
@@ -376,13 +401,17 @@ def test_kept_commitment_text_is_not_a_reference():
 def test_ask_retrieves_and_answers():
     rows = [row(), row(raw_content="Dana will fix it.")]
     reply = {"answer": "Dana owns it [E2].", "evidence_citations": [{"event_ref": "E2", "verbatim_quote": "Dana will fix it."}]}
-    conn, restore = patched(rows, [], chat=lambda *a: {"message": {"content": json.dumps(reply)}})
+    asked = []
+    conn, restore = patched(rows, [], chat=lambda *a: asked.append(a[1]) or {"message": {"content": json.dumps(reply)}})
     try:
         out = investigator.ask(conn, "P", "who owns it?")
     finally:
         restore()
     assert out["answer"] == "Dana owns it [E2]." and out["context_items"] == 2 and out["question"] == "who owns it?"
     assert out["alias_map"] == {"E2": str(rows[1]["event_id"])} and out["unverified_quotes"] == []
+    newest = max(r["occurred_at"] for r in rows).date()
+    assert newest != datetime.now(timezone.utc).date()
+    assert asked[0].startswith(f"REFERENCE DATE: {newest}\n"), "judged on the newest message's day, not on today"
 
 
 def test_schema():

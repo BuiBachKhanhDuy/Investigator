@@ -1,7 +1,7 @@
-"""Live-demo web UI (Step 7): stored reports, live investigations with stage progress, evidence drawer.
+"""Web app: saved reports, live investigations, and the human steps (check, correct, approve, hand off, close).
 
 python app.py [--port 8000]   # then open http://127.0.0.1:8000
-Stdlib HTTP only. No login: on a host (HOST=0.0.0.0) anyone with the link can use it. Writer models: llm.py; embeddings: embed.py.
+Standard library HTTP only. No login: on a host (HOST=0.0.0.0) anyone with the link can use it.
 """
 from __future__ import annotations
 
@@ -11,25 +11,23 @@ import os
 import threading
 import traceback
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-import embed as embedder
-from db import DATA, ENV, ROOT, connect
+from db import DATA, LOCAL, ROOT, connect, end_of_day, local_day
 from ingest import parse_ts
-from investigator import ALIAS, ask as ask_project, draft_reply, investigate, is_overdue, open_promises, reference_time
-from llm import CHAIN, KEYS, provider
+from investigator import (ALIAS, ISSUE_STATUSES, NOTES, ask as ask_project, data_until, draft_reply, investigate, is_overdue,
+                          open_promises, reference_time)
 
 INDEX = ROOT / "web" / "index.html"
 SCENARIOS = ("INV-001", "INV-002", "INV-003")
-AI_SECTIONS = ("root_cause", "causal_timeline", "issues", "next_actions", "missing_information")  # text the model wrote
+AI_SECTIONS = (*NOTES, "root_cause", "causal_timeline", "issues", "next_actions", "missing_information")  # text the model wrote
 CHECKS = ("cause", "promises", "issues", "actions")  # what a person confirms before a report counts as checked
 PROMISE_STATUSES = ("PENDING", "KEPT", "DELAYED", "BROKEN", "CANCELLED")
-MIGRATION = "ALTER TABLE commitments ADD COLUMN IF NOT EXISTS review JSONB"  # for databases made before reviews
 MAX_BODY = 256 * 1024  # far above the longest field, a 4,000-character complaint
 AI_DOWN = "The AI could not give a usable answer. Try again in a minute."
-BUSY = threading.Lock()  # one GPU and a per-minute token quota: one model job at a time
+BUSY = threading.Lock()  # the AI services limit tokens per minute: one model job at a time
 
 
 class HttpError(Exception):
@@ -89,7 +87,11 @@ def stored_report(conn, project_code: str) -> dict:
         report["root_cause"].update(summary=workflow["edit"]["summary"], edited_by=workflow["edit"]["by"])
         if "gaps" in workflow["edit"]:
             report["root_cause"]["communication_gaps"] = workflow["edit"]["gaps"]
-    return {"status": row[8], "workflow": workflow, "gate": promise_gate(conn, row[7], report, row[1]), "team": project_team(conn, row[7]),
+        report.update({name: workflow["edit"][name] for name in NOTES if name in workflow["edit"]})
+        for issue, status in zip(report.get("issues", []), workflow["edit"].get("issues", [])):
+            issue["status"] = status
+    return {"status": row[8], "workflow": workflow, "gate": promise_gate(conn, row[7], report, row[1]),
+            "team": project_team(conn, row[7]),
             "id": row[0], "created_at": row[1].isoformat(), "project_code": project_code, "complaint_text": row[2],
             "reference_date": (row[3] or {}).get("reference_date"), "total_events_in_project": row[4],
             "filtered_events_count": row[5], "report": report, "events": events, "unused": unused,
@@ -115,12 +117,20 @@ def promise_gate(conn, project_id, report: dict, made: datetime) -> dict:
     return {"unchecked": unchecked, "stale": stale}
 
 
-def gap_lines(value) -> list[str]:
-    """A person's corrected communication gaps: up to 8 short texts; an empty list means the AI named none."""
+def corrected_lines(name: str, value) -> list[str]:
+    """A person's correction of one list of the report: up to 8 short texts; an empty list removes the AI's."""
     if not (isinstance(value, list) and len(value) <= 8 and all(
             isinstance(x, str) and len(x) <= 1000 and "\x00" not in x for x in value)):
-        raise HttpError(400, "gaps must be a list of at most 8 texts")
+        raise HttpError(400, f"{name} must be a list of at most 8 texts")
     return [x.strip() for x in value if x.strip()]
+
+
+def issue_statuses(value, issues: list[dict]) -> list[str]:
+    """A person's status for every issue of the report, in its order. Only a person may say Resolved."""
+    if not (isinstance(value, list) and len(value) == len(issues)
+            and all(x in (*ISSUE_STATUSES, "Resolved") for x in value)):
+        raise HttpError(400, "issues must list one known status per issue of the report")
+    return value
 
 
 def update_workflow(conn, body: dict) -> dict:
@@ -143,7 +153,7 @@ def update_workflow(conn, body: dict) -> dict:
                "close": status == "RESOLVED", "reopen": not unapproved}
     if not allowed.get(action):
         raise HttpError(409, f"cannot {action} this case now; reload to see where it is")
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(LOCAL).isoformat()
     entry = {"action": action, "at": now}
     if action in ("approve", "assign") and promise_gate(conn, row[2], row[3], row[4])["stale"]:
         raise HttpError(409, "promise records changed after this report; investigate again")
@@ -157,9 +167,16 @@ def update_workflow(conn, body: dict) -> dict:
         flow.update(approved_at=now, approved_by=entry["by"])
     elif action == "edit":
         edit = {"by": entry["by"], "at": now, "summary": text_field(body, "summary", 4000)}
-        if body.get("gaps") is not None:  # absent: the AI's gaps stay
-            edit["gaps"] = gap_lines(body["gaps"])
-        unknown = set(ALIAS.findall(" ".join([edit["summary"], *edit.get("gaps", [])]))) - row[3].get("alias_map", {}).keys()
+        lists = {name: corrected_lines(name, body[name]) for name in ("gaps", *NOTES)
+                 if body.get(name) is not None}  # absent: the AI's list stays
+        edit.update(lists)
+        if body.get("issues") is not None:
+            written = row[3].get("issues", [])
+            statuses = issue_statuses(body["issues"], written)
+            if statuses != [i["status"] for i in written]:  # unchanged: they stay the AI's
+                edit["issues"] = statuses
+        written_by_person = " ".join([edit["summary"], *sum(lists.values(), [])])
+        unknown = set(ALIAS.findall(written_by_person)) - row[3].get("alias_map", {}).keys()
         if unknown:  # a correction may only point at messages the report already carries
             raise HttpError(400, f"unknown source {', '.join(sorted(unknown))}: use only sources the report cites")
         flow["edit"] = edit
@@ -216,10 +233,6 @@ def due_field(body: dict) -> date | None:
         raise HttpError(400, "due_date must be YYYY-MM-DD") from None
 
 
-def end_of_day(day: date | None) -> datetime | None:  # the end of that business day, as ingestion writes it
-    return day and datetime(day.year, day.month, day.day, 16, 59, tzinfo=timezone.utc)
-
-
 def promiser(conn, project_id, name: str):
     found = project_people(conn, project_id).get(name)
     if not found:
@@ -243,8 +256,8 @@ def review_commitment(conn, body: dict) -> dict:
         raise HttpError(404, "no such promise")
     old_status, old_due, review, old_by = row[0], row[1], row[2] or {}, row[3]
     by = promiser(conn, row[4], name) if name else old_by  # empty: leave the name as it is
-    old_day = old_due and old_due.astimezone(timezone.utc).date()
-    due = old_due if day == old_day else end_of_day(day)  # an unchanged day keeps its stored time
+    old_day = old_due and old_due.date()
+    due = old_due if day == old_day else day and end_of_day(day)  # an unchanged day keeps its stored time
     changed = status != old_status or day != old_day or by != old_by
     now = conn.execute("SELECT now()").fetchone()[0].isoformat()
     review.update(by=reviewer, at=now)
@@ -275,7 +288,7 @@ def add_commitment(conn, body: dict) -> dict:
     now = conn.execute("SELECT now()").fetchone()[0].isoformat()
     key = uuid.uuid4()
     conn.execute("INSERT INTO commitments (id, project_id, source_event_id, promised_by, description, due_date, review) "
-                 "VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb)", (key, project_id, source, by, description, end_of_day(day),
+                 "VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb)", (key, project_id, source, by, description, day and end_of_day(day),
                  json.dumps({"by": reviewer, "at": now, "changed_at": now, "added": True})))
     conn.commit()
     return {"id": str(key)}
@@ -329,21 +342,15 @@ def list_projects(conn, query: dict) -> list[dict]:
         "(SELECT count(*) FROM commitments c LEFT JOIN actors a ON a.id = c.promised_by WHERE c.project_id = p.id "
         "AND c.status NOT IN ('KEPT', 'CANCELLED') AND a.role IS DISTINCT FROM 'CLIENT'), "
         # null when the newest report predates issues: not the same as no issues
-        "(SELECT CASE WHEN r ? 'issues' THEN (SELECT count(*) FROM jsonb_array_elements(r->'issues') i "
-        "WHERE i->>'status' <> 'Resolved') END FROM (SELECT investigation_report r FROM escalations "
-        "WHERE project_id = p.id AND investigation_report IS NOT NULL ORDER BY created_at DESC LIMIT 1) x) "
+        "(SELECT CASE WHEN r ? 'issues' THEN (SELECT count(*) FROM jsonb_array_elements(r->'issues') WITH ORDINALITY i(v, n) "
+        # a person's status, where there is one, goes before the AI's
+        "WHERE coalesce(r->'workflow'->'edit'->'issues'->>(n::int - 1), v->>'status') <> 'Resolved') END "
+        "FROM (SELECT investigation_report r FROM escalations WHERE project_id = p.id AND investigation_report IS NOT NULL ORDER BY created_at DESC LIMIT 1) x) "
         "FROM projects p ORDER BY 6 DESC NULLS LAST, 1").fetchall()
     return [{"project_code": r[0], "project_name": r[1], "client_name": r[2], "status": r[3], "escalation_status": r[4],
              "last_activity": r[5] and r[5].isoformat(), "open_commitments": r[6], "unresolved_issues": r[7]}
             for r in rows if (not status or r[3] == status) and (not escalation or r[4] == escalation)
             and q in f"{r[0]} {r[1]} {r[2]}".lower()]
-
-
-def data_until(conn, project_id) -> date:
-    """The day of the newest message: what "overdue" is judged against. The demo data is fixed, so the machine clock
-    would turn more promises overdue every day. shortcut: use today once messages arrive continuously."""
-    newest, = conn.execute("SELECT max(occurred_at) FROM events WHERE project_id = %s", (project_id,)).fetchone()
-    return newest.date() if newest else date.today()
 
 
 def commitments(conn, code: str) -> list[dict]:
@@ -409,14 +416,14 @@ def report_markdown(conn, code: str) -> str:
     name = project_row(conn, code)
     none = "_None recorded._"
     bullets = lambda items: "\n".join(f"- {x}" for x in items) or none
-    day = lambda iso: (iso or "")[:10] or "no date"
+    day = lambda iso: local_day(iso) if iso else "no date"
     ledger = r.get("promises_ledger", [])
     people = sorted({f"{e['actor_name']} ({e['actor_role'].lower().replace('_', ' ')})" if e.get("actor_role") else e["actor_name"]
                      for e in events.values() if e["actor_name"]})
     flow = data["workflow"]
     checked = (f"Checked and approved by {flow.get('approved_by', 'a person')} on {day(flow['approved_at'])}"
                + (f"; owner {flow['owner']}" if flow.get("owner") else "")
-               + (f"; conclusion corrected by {flow['edit']['by']}" if flow.get("edit") else "") + ".")
+               + (f"; corrected by {flow['edit']['by']}" if flow.get("edit") else "") + ".")
     open_issues = [i for i in r.get("issues", []) if i["status"] != "Resolved"]
     new = "_Not in this report; investigate again to add it._"
     parts = [f"# Investigation report: {name[2]}, {name[1]} ({code})",
@@ -436,8 +443,11 @@ def report_markdown(conn, code: str) -> str:
                      f"{', the client’s own' if p.get('side') == 'client' else ''}) [{p['evidence_ref'].strip('[]')}]"
                      for p in ledger), "",
              "## 4. What was delivered (from records: kept commitments only)", bullets(r["delivered"]) if "delivered" in r else new, "",
-             "## 5. What went wrong (AI-written)", bullets(r["root_cause"]["contributing_factors"] + r["root_cause"]["communication_gaps"]), "",
+             "## 5. What went wrong (AI-written)",
+             bullets(r["root_cause"]["contributing_factors"] + r["root_cause"]["communication_gaps"]), "",
+             "### Ruled out, or done as agreed", bullets(r["ruled_out"]) if "ruled_out" in r else new, "",
              "## 6. What remains unresolved (AI-written)",
+             "### Where it stands now", bullets(r["current_state"]) if "current_state" in r else new, "", "### Open issues",
              bullets([f"{i['description']} ({i['status']}{', owner ' + i['owner'] if i['owner'] else ''})"
                       for i in open_issues]) if "issues" in r else new,
              "", "## 7. Next actions (AI-written suggestions)", bullets(r["next_actions"]) if "next_actions" in r else new, "",
@@ -459,15 +469,6 @@ def sources(conn, code: str) -> list[dict]:
                 "FROM events WHERE project_id = %s GROUP BY 1 ORDER BY 1", (project_id,))]
 
 
-def settings() -> dict:
-    """Read-only: what the app runs on. No secrets: the database password never leaves .env."""
-    ready = lambda model: bool(ENV.get(KEYS[provider(model)])) and (
-        provider(model) != "cloudflare" or bool(ENV.get("CLOUDFLARE_ACCOUNT_ID")))
-    listed = lambda models: [{"model": m, "engine": provider(m), "ready": ready(m)} for m in models]
-    return {"investigator_models": listed(CHAIN), "embedding_models": listed(embedder.MODELS),
-            "database": ENV["DB_NAME"], "model_job_running": BUSY.locked()}
-
-
 def timeline(conn, code: str, query: dict) -> dict:
     project_id = project_row(conn, code)[0]
     where, args = ["e.project_id = %s", "NOT e.is_noise"], [project_id]
@@ -478,9 +479,10 @@ def timeline(conn, code: str, query: dict) -> dict:
     for name, op in (("from", ">="), ("to", "<")):
         if query.get(name, [""])[0]:
             try:
-                args.append(parse_ts(query[name][0]))
+                at = parse_ts(query[name][0])
             except ValueError:
                 raise HttpError(400, f"{name} must be an ISO-8601 date") from None
+            args.append(at if at.tzinfo else at.replace(tzinfo=LOCAL))
             where.append(f"e.occurred_at {op} %s")
     try:
         page = max(int(query.get("page", ["1"])[0]), 1)
@@ -516,8 +518,7 @@ PROJECT_VIEWS = {"overview": overview, "timeline": timeline, "commitments": comm
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send(self, status: int, body, content_type: str = "application/json", download: str | None = None,
-             cookie: str | None = None) -> None:
+    def send(self, status: int, body, content_type: str = "application/json", download: str | None = None) -> None:
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
@@ -525,8 +526,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         if download:
             self.send_header("Content-Disposition", download)
-        if cookie:
-            self.send_header("Set-Cookie", cookie)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
@@ -534,7 +533,8 @@ class Handler(BaseHTTPRequestHandler):
     def handle_safely(self, action) -> None:
         try:
             # run on this computer, it answers only to local names (DNS rebinding); a host has its own name
-            if self.server.server_address[0] == "127.0.0.1" and self.headers.get("Host", "").rsplit(":", 1)[0] not in ("127.0.0.1", "localhost"):
+            host = self.headers.get("Host", "").rsplit(":", 1)[0]
+            if self.server.server_address[0] == "127.0.0.1" and host not in ("127.0.0.1", "localhost"):
                 raise HttpError(403, "local access only")
             action()
         except HttpError as err:
@@ -554,8 +554,6 @@ class Handler(BaseHTTPRequestHandler):
         path, query = url.path, parse_qs(url.query)
         if path == "/":
             return self.send(200, INDEX.read_bytes(), "text/html")
-        if path == "/api/settings":
-            return self.send(200, settings())
         if path == "/api/projects":
             with connect() as conn:
                 return self.send(200, list_projects(conn, query))
@@ -668,8 +666,6 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8000)))
     parser.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"))  # a host sets HOST=0.0.0.0
     args = parser.parse_args()
-    with connect() as conn:
-        conn.execute(MIGRATION)
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"The Investigator: http://{args.host}:{args.port}  (Ctrl+C to stop)")
     try:

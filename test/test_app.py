@@ -6,13 +6,14 @@ import json
 import sys
 import threading
 import uuid
+from datetime import date
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import app  # noqa: E402
-from db import connect  # noqa: E402
+from db import connect, end_of_day, local_day  # noqa: E402
 
 QUESTION = {"project_code": "INV-001", "question": "Who promised it?"}
 
@@ -135,8 +136,6 @@ def test_project_views():
         status, channels = call("/api/projects/INV-001/sources")
         assert status == 200 and sum(c["total"] for c in channels) == view["metrics"]["total_events"]
         assert all(c["kept"] == c["total"] - c["noise"] for c in channels)
-        status, conf = call("/api/settings")
-        assert status == 200 and conf["investigator_models"] and "password" not in json.dumps(conf).lower()
         assert call("/api/projects/NOPE/overview")[0] == 404
         assert call("/api/projects/INV-001/timeline?page=x")[0] == 400
 
@@ -154,6 +153,16 @@ def test_post_guards():
         assert call("/api/investigate", {"project_code": "INV-001", "complaint_text": ""})[0] == 400
         assert call("/api/ingest", QUESTION)[0] == 404  # messages only enter through ingest.py
     assert counts() == before
+
+
+def test_times_are_vietnam_time():
+    with connect() as conn:
+        conn.execute("SET TIME ZONE 'UTC'")  # as a hosted database does
+        at, = conn.execute("SELECT '2026-12-05 02:00:00+00'::timestamptz").fetchone()
+        late, = conn.execute("SELECT '2026-12-04 18:30:00+00'::timestamptz").fetchone()
+    assert at.isoformat() == "2026-12-05T09:00:00+07:00"
+    assert late.date() == date(2026, 12, 5) and end_of_day(date(2026, 12, 5)).isoformat() == "2026-12-05T23:59:00+07:00"
+    assert local_day("2026-12-04T18:30:00+00:00") == local_day("2026-12-05") == "2026-12-05"
 
 
 def test_workflow_rolled_back():
@@ -193,8 +202,28 @@ def test_workflow_rolled_back():
         assert step("edit", reviewer="Tester", summary="Corrected.", gaps=[])["workflow"]["edit"]["gaps"] == [], "none is allowed"
         assert step("edit", reviewer="Tester", summary="Corrected.", gaps=["see [E9999]"]) == 400, "a source the report lacks"
         assert step("edit", reviewer="Tester", summary="See E9999.") == 400
+        step("edit", reviewer="Tester", summary="Corrected.", ruled_out=[f"Not the cause [{alias}]"])
+        shown = app.stored_report(conn, "INV-001")["report"]
+        assert shown["ruled_out"] == [f"Not the cause [{alias}]"] and shown["root_cause"]["communication_gaps"] == ai_gaps
+        assert shown.get("current_state") == case["report"].get("current_state"), "a list that was not sent stays the AI's"
+        assert step("edit", reviewer="Tester", summary="Corrected.", current_state=["see [E9999]"]) == 400
         assert step("edit", reviewer="Tester", summary="Corrected.", gaps="one text") == 400
         assert step("edit", reviewer="Tester", summary="Corrected.", gaps=["x"] * 9) == 400
+        # a person, unlike the AI, may mark an issue resolved; every page then counts it so
+        by_ai, = conn.execute("SELECT investigation_report->'issues' FROM escalations WHERE id = %s", (case["id"],)).fetchone()
+        unchanged = [i["status"] for i in by_ai]
+        assert unchanged and "Resolved" not in unchanged
+        assert "issues" not in step("edit", reviewer="Tester", summary="Corrected.", issues=unchanged)["workflow"]["edit"]
+        for bad in (["Resolved"] * (len(by_ai) + 1), ["Done"] * len(by_ai), [{}] * len(by_ai), "Resolved", []):
+            assert step("edit", reviewer="Tester", summary="Corrected.", issues=bad) == 400, bad
+        mixed = [*unchanged[:-1], "Resolved"]
+        assert step("edit", reviewer="Tester", summary="Corrected.", issues=mixed)["workflow"]["edit"]["issues"] == mixed
+        assert [i["status"] for i in app.stored_report(conn, "INV-001")["report"]["issues"]] == mixed
+        assert [i["status"] for i in app.issues(conn, "INV-001")["issues"]] == mixed
+        listed = next(p for p in app.list_projects(conn, {}) if p["project_code"] == "INV-001")["unresolved_issues"]
+        assert listed == app.overview(conn, "INV-001")["metrics"]["unresolved_issues"] == len(by_ai) - 1
+        kept_ai, = conn.execute("SELECT investigation_report->'issues' FROM escalations WHERE id = %s", (case["id"],)).fetchone()
+        assert kept_ai == by_ai, "the AI's own text stays as written"
         try:
             app.report_markdown(conn, "INV-001")
         except app.HttpError as err:
@@ -219,7 +248,7 @@ def test_workflow_rolled_back():
         assert reopened["status"] == "INVESTIGATING" and not {"approved_at", "owner"} & set(reopened["workflow"])
         saved = app.stored_report(conn, "INV-001")
         assert [h["action"] for h in saved["workflow"]["history"]] == [
-            "edit", "edit", "edit", "approve", "reopen", "approve", "assign", "resolve", "close", "reopen"]
+            "edit", "edit", "edit", "edit", "edit", "edit", "approve", "reopen", "approve", "assign", "resolve", "close", "reopen"]
         # what the model was given but did not cite
         cited = saved["report"]["ai_cited"][0]
         other, = conn.execute("SELECT id::text FROM events WHERE id <> ALL(%s::uuid[]) LIMIT 1",

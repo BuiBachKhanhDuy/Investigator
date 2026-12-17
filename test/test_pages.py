@@ -28,11 +28,12 @@ ROUTES = {
     "p/INV-001/evidence": ("evidence", ["Messages the AI cites", "Read by the AI but not cited", "Messages by source"]),
     "p/INV-001/findings": ("findings", ["Status shown by", "Overdue", "Communication gaps"]),
     "p/INV-001/case": ("case", ["Client complaint", "Investigate", "How the AI worked", "All sources exist", "messages cited", "Suggested actions"]),
-    "p/INV-001/report": ("report", ["1. What happened", "Open promises on record", "2. Who was involved", "7. Next actions"]),
+    "p/INV-001/report": ("report", ["1. What happened", "Open promises on record", "2. Who was involved", "Ruled out, or done as agreed",
+                                        "Where it stands now", "7. Next actions"]),
     "p/INV-001/ask": ("ask", ["Who promised to resolve the issue?", "Which actions are still pending?"]),
     "p/INV-001/sources": ("sources", ["Unrelated (left out)", "Latest message"]),
     "p/INV-002/findings": ("findings", ["Commitments", "Completed", "Status shown by"]),
-    "settings": ("missing", ["Nothing at", "Back to the dashboard"]),  # hidden
+    "nope": ("missing", ["Nothing at", "Back to the dashboard"]),
     "p/NOPE/overview": ("missing", ["Nothing at", "Back to the dashboard"]),
     "p/INV-001/nope": ("missing", ["Back to the dashboard"]),
 }
@@ -127,6 +128,36 @@ def test_handoff_names_nobody():
     assert "Suggested actions" in dom and "Owns the" not in dom and "Who should handle" not in dom
 
 
+def test_a_person_can_resolve_an_issue():
+    """Set the first issue to Resolved under "Something is wrong" and save: the page sends one status per issue."""
+    exe = browser()
+    if not exe:
+        print("skipped: no Chrome or Edge found")
+        return
+    real, sent, before = (app.stored_report, app.update_workflow, app.INDEX), [], []
+
+    def unapproved(conn, code):
+        data = {**real[0](conn, code), "status": "INVESTIGATING", "workflow": {}}
+        before[:] = [i["status"] for i in data["report"]["issues"]]
+        return data
+
+    app.stored_report, app.update_workflow = unapproved, lambda conn, body: sent.append(body) or {}
+    try:
+        with server() as call, tempfile.TemporaryDirectory() as profile:
+            page = Path(profile) / "index.html"
+            page.write_text(real[2].read_text(encoding="utf-8").replace("</body>", (
+                '<script>localStorage.setItem("reviewer", "Tester"); setTimeout(() => {'
+                'document.querySelector("#action select").value = "Resolved";'
+                '[...document.querySelectorAll("#action button")].find(b => b.textContent === "Save correction").click(); }, 3000)'
+                '</script></body>')), encoding="utf-8")
+            app.INDEX = page
+            dump(exe, profile, f"http://127.0.0.1:{call.port}/#/p/INV-001/case")
+    finally:
+        app.stored_report, app.update_workflow, app.INDEX = real
+    assert len(sent) == 1 and (sent[0]["action"], sent[0]["reviewer"]) == ("edit", "Tester"), sent
+    assert len(before) > 1 and sent[0]["issues"] == ["Resolved", *before[1:]], (sent[0]["issues"], before)
+
+
 def test_draft_is_shown_for_editing():
     """Press "Draft client reply" on a handed-off case, with a fake writer."""
     exe = browser()
@@ -178,6 +209,6 @@ def test_every_page_renders():
 
 
 if __name__ == "__main__":
-    for check in (test_every_page_renders, test_handoff_names_nobody, test_draft_is_shown_for_editing, test_promises_show_before_the_report):
+    for check in (test_every_page_renders, test_handoff_names_nobody, test_a_person_can_resolve_an_issue, test_draft_is_shown_for_editing, test_promises_show_before_the_report):
         check()
         print(f"ok {check.__name__}")

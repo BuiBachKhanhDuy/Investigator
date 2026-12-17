@@ -1,4 +1,4 @@
-"""Investigator Agent (Step 4): complaint -> filtered context -> cited four-section report in `escalations`.
+"""Investigator: complaint -> relevant messages -> a report that cites them, saved in `escalations`.
 
 python investigator.py [--project INV-001]   # runs the primary complaint_text of queries/escalations.json
 Reads no seed events or evaluation labels. Writer models: llm.py (env INVESTIGATOR_MODEL). Embeddings: embed.py.
@@ -11,7 +11,7 @@ import json
 import re
 import time
 from collections import Counter
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from difflib import SequenceMatcher
 from typing import Literal, Optional
 
@@ -19,17 +19,19 @@ from psycopg import RawCursor
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from db import DATA, ROOT, connect
+from db import DATA, LOCAL, ROOT, connect, local_day
 from embed import MODELS as EMBED_MODELS, PRIMARY, embed, to_pg
 from llm import ModelError, chat, provider
 from run_investigation import embed_vocabulary, extract_tags
 
 MAX_TIMELINE = 12
 MAX_ISSUES = 8
+NOTES = ("ruled_out", "current_state")  # reports made before 17 December 2026 do not have them
 VOCAB_CACHE = ROOT / ".vocab_cache"
 
 
 class RootCause(BaseModel):
+    main_cause: str  # saved as the first sentence of summary: asked for inside it, the model often wrote nothing else
     summary: str
     contributing_factors: list[str]
     communication_gaps: list[str]
@@ -37,7 +39,7 @@ class RootCause(BaseModel):
 
 
 class TimelineStep(BaseModel):
-    occurred_at: str  # the guard overwrites it, but dropping it made the 4B model cite less
+    occurred_at: str  # the guard overwrites it, but dropping it made a small model cite less
     event_ref: str
     role_in_chain: str
     summary: str
@@ -59,7 +61,15 @@ class Issue(BaseModel):
     owner: Optional[str]
 
 
+class Note(BaseModel):
+    event_ref: str
+    text: str
+
+
 class Report(BaseModel):
+    # in this order on purpose: a model that has first sorted out what was not the cause blames fewer side issues
+    ruled_out: list[Note]
+    current_state: list[Note]
     root_cause: RootCause
     causal_timeline: list[TimelineStep]
     evidence_citations: list[Citation]
@@ -83,7 +93,7 @@ Closed world:
 - Responsibility, fault and intent: state only what an item directly shows (who held a duty, who committed to what,
   what was or was not done). Never derive blame from someone's role or title, or from the mere fact that something was
   not done; do not say a person or team "failed" or "neglected" a duty unless an item says so. If the complaint asks
-  who is responsible or accountable, root_cause.summary must first name the person an item shows as holding it now (an
+  who is responsible or accountable, root_cause.summary must name the person an item shows as holding it now (an
   assignment or their own statement, the newest one). If, and only if, the complaint asks who is responsible or whether
   something was done deliberately, it must also say explicitly whether any item establishes personal fault or intent.
   Otherwise do not comment on fault or intent. Report a recorded
@@ -95,6 +105,10 @@ Analysis:
   something a production problem unless an item says production was affected. If no item says whether production was
   affected, say only where the problem was observed: never that it was limited or confined to that environment.
 - Separate the primary causal drivers from minor or already resolved side issues, and do not list the latter as causes.
+- Causes are not the whole story. Before writing, go through the items once more for three kinds that are easy to leave
+  out because they are not causes: a test or check that cleared a suspect; what was agreed or confirmed before it
+  changed, with who confirmed it; and the newest item on how far each fix or recovery has come. They go into ruled_out
+  and current_state.
 - Surface communication gaps and omissions: internal risks, blockers or revised estimates that no item shows being
   shared with the client, and external status updates that contradicted internal facts at the time. Word an absence as
   "no evidence shows", since you only see a filtered selection.
@@ -107,15 +121,32 @@ Dates: promised_at is when a promise was made; due_date is when it was due. Neve
 mention a promise with both, write "promised on <date>, due <date>".
 
 Output:
-- root_cause.summary: answer every question the complaint asks about what happened, including "the evidence does not
-  show this". New delivery dates and recovery plans are listed under your summary from the records, so write nothing
+- ruled_out: up to 5 entries that keep the reader from a wrong conclusion. Each says in one sentence what it clears and
+  how the item shows it: a suspect that a test or check cleared, a side issue that was closed before the delay began, a
+  requirement someone confirmed before it changed, or work that followed the requirement as it stood then (one entry
+  for the confirmation, one for the work). Name who tested, confirmed or did it. Each entry reports something an item
+  says, so it never begins with "no evidence shows". Only what a reader of the complaint could suspect: no routine
+  fixes. That no item mentions a cause does not rule it out.
+- current_state: up to 6 entries on where things stand. Work back from the newest items: one entry for each fix,
+  recovery, approval or answer they report, with what is done, what is still missing and the numbers the item gives.
+  Work reported as under way is not complete.
+- Entries of ruled_out and current_state: event_ref is the one message that shows it, never a COMMITMENT_TRACKER item.
+  Write no date in the text: the date of that message is put in front of it.
+- root_cause.contributing_factors: each with its refs inline. Only what an item shows delaying or breaking what the client
+  complains about. Nothing you listed in ruled_out, and no side issue that was closed before the delay began.
+- root_cause.main_cause, with its refs inline: one sentence that says what caused the problem, and nothing about fault,
+  accountability or missing evidence.
+- root_cause.summary, with its refs inline: 2 to 6 sentences that are read right after main_cause and do not repeat it.
+  Answer every question the complaint asks about what happened, including "the evidence does not show this", and say
+  for each thing it claims whether the items support it. New delivery dates and recovery plans are listed under your summary from the records, so write nothing
   about them there, neither a date nor that one is missing. This report is itself the written explanation: never say
   one is missing.
 - root_cause.citations: the refs that support the root cause, as "E3".
 - causal_timeline: the events that form the causal chain of the escalated problem, oldest first. It must include every
   event that root_cause and communication_gaps rely on as a cause, failure or omission (for a missed commitment, the
   item where it was made or where the miss shows). Leave out anything that did not contribute to the escalated problem,
-  including unrelated technical issues and fixes, even if they appear in the evidence. At most 12 steps, one per event.
+  including unrelated technical issues and fixes, even if they appear in the evidence. If a requirement, plan or owner
+  changed, the item that first agreed it is part of the chain. At most 12 steps, one per event.
 - evidence_citations: for each key event a short quote copied character for character from its raw_content.
 - event_ref holds exactly one ref, such as "E3".
 - issues: each separate problem the client is facing, at most 8. status: Open
@@ -269,6 +300,10 @@ def excerpt(raw: str, quote: str) -> str:
                key=lambda s: SequenceMatcher(None, quote.lower(), s.lower(), autojunk=False).ratio())
 
 
+# the year of "2025-11-25" or "25 November 2025"
+YEAR = re.compile(r"\b20\d\d(?=-\d\d-\d\d\b)|(?<=(?:ary|rch|ril|May|une|uly|ust|ber|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec) )20\d\d\b")
+
+
 def guard_report(report: dict, rows: list[dict]) -> tuple[dict, dict]:
     """Make the model's report safe to save: only refs that exist, only quotes that are really in the message,
     and a short chronological timeline. Returns the new report and a record of everything that had to be changed."""
@@ -286,8 +321,10 @@ def guard_report(report: dict, rows: list[dict]) -> tuple[dict, dict]:
                 for k, r in enumerate(rows, 1)
                 if r["source_channel"] == "COMMITMENT_TRACKER" and r["event_type"] in ("BROKEN", "DELAYED")}
     removed: set[str] = set()
+    years = {str(t.year) for t in times.values()}
+    only_year = years.pop() if len(years) == 1 else None  # evidence over a new year: which one is meant is a guess
     log = {"quote_fallbacks": [], "dropped_citations": 0, "dropped_steps": 0, "duplicate_steps": 0, "capped_steps": 0, "redated_steps": 0,
-           "dropped_issues": 0, "dropped_owners": 0, "bad_status": 0,
+           "dropped_issues": 0, "dropped_owners": 0, "dropped_notes": 0, "fixed_years": 0, "bad_status": 0,
            "model_quotes": len(report["evidence_citations"])}
 
     def known(text: str) -> list[str]:
@@ -295,7 +332,14 @@ def guard_report(report: dict, rows: list[dict]) -> tuple[dict, dict]:
         removed.update(a for a in refs if a not in ids)
         return [a for a in refs if a in ids]
 
+    def right_year(match: re.Match) -> str:
+        if not only_year or match[0] == only_year or any(match[0] in raw for raw in raws.values()):
+            return match[0]
+        log["fixed_years"] += 1
+        return only_year
+
     def clean(text: str) -> str:
+        text = YEAR.sub(right_year, text)
         def group(match: re.Match) -> str:
             refs, good = ALIAS.findall(match[0]), known(match[0])
             if len(good) == len(refs):
@@ -306,7 +350,7 @@ def guard_report(report: dict, rows: list[dict]) -> tuple[dict, dict]:
         return ALIAS.sub(lambda m: m[0] if known(m[0]) else "", text)
 
     cause = report["root_cause"]
-    root = {"summary": clean(cause["summary"]),
+    root = {"summary": clean(f"{cause.get('main_cause', '')} {cause['summary']}".strip()),
             "contributing_factors": [clean(x) for x in cause["contributing_factors"]],
             "communication_gaps": [clean(x) for x in cause["communication_gaps"]],
             "citations": list(dict.fromkeys(a for item in cause["citations"] for a in known(item)))}
@@ -367,6 +411,17 @@ def guard_report(report: dict, rows: list[dict]) -> tuple[dict, dict]:
                        "event_ref": first[0], "first_reported_at": times[ids[first[0]]].isoformat(),
                        "latest_ref": last[0], "latest_update_at": times[ids[last[0]]].isoformat()})
     notes = {key: [clean(x) for x in report.get(key, [])] for key in ("next_actions", "missing_information")}
+    for key in NOTES:  # saved as plain lines, which a person can correct; source and date come from the records
+        dated = []
+        for note in report.get(key, []):
+            refs = [a for a in known(note["event_ref"]) if a not in records]  # promises have their own list
+            if not refs:
+                log["dropped_notes"] += 1
+                continue
+            text = re.sub(rf"\s*\[{refs[0]}\]", "", clean(note["text"])).rstrip(" .")
+            at = times[ids[refs[0]]]
+            dated.append((at, f"{at.day} {at:%b %Y}: {text} [{refs[0]}]."))
+        notes[key] = [line for _, line in sorted(dated)]
 
     log["removed_refs"] = sorted(removed)
     return {"root_cause": root, "causal_timeline": timeline, "evidence_citations": citations, "issues": issues,
@@ -414,17 +469,24 @@ def written_later(complaint: str, reference_date: str) -> list[str]:
 
 
 def reference_time(value: str | None) -> tuple[str, str]:
-    """YYYY-MM-DD, an ISO timestamp or None (today, UTC) -> (day for the report, timestamp for the SQL)."""
+    """YYYY-MM-DD, an ISO timestamp or None (today) -> (day for the report, timestamp for the SQL), in LOCAL time."""
     if not value:
-        value = datetime.now(timezone.utc).date().isoformat()
+        value = datetime.now(LOCAL).date().isoformat()
     try:
         if len(value) == 10:
-            return date.fromisoformat(value).isoformat(), value + "T23:59:59Z"
+            return date.fromisoformat(value).isoformat(), value + "T23:59:59+07:00"
         moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as err:
         raise ValueError(f"reference_date must be YYYY-MM-DD or an ISO timestamp, got {value!r}") from err
-    moment = moment.replace(tzinfo=moment.tzinfo or timezone.utc)
+    moment = moment.astimezone(LOCAL) if moment.tzinfo else moment.replace(tzinfo=LOCAL)
     return moment.date().isoformat(), moment.isoformat()
+
+
+def data_until(conn, project_id) -> date:
+    """The day of the newest message: what "overdue" is judged against. The demo data is fixed, so the machine clock
+    would turn more promises overdue every day. shortcut: use today once messages arrive continuously."""
+    newest, = conn.execute("SELECT max(occurred_at) FROM events WHERE project_id = %s", (project_id,)).fetchone()
+    return (newest or datetime.now(LOCAL)).date()
 
 
 def tag_vocabulary(conn, project_id, reference_at: str) -> list[str]:
@@ -533,7 +595,7 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
         draft = {"root_cause": {"summary": "No evidence was retrieved for this project, so the complaint can be "
                                            "neither confirmed nor refuted.", "contributing_factors": [],
                                 "communication_gaps": [], "citations": []},
-                 "causal_timeline": [], "evidence_citations": [], "issues": [],
+                 "causal_timeline": [], "evidence_citations": [], "ruled_out": [], "current_state": [], "issues": [],
                  "next_actions": [], "missing_information": ["no evidence was retrieved for this project"]}
     answered = time.perf_counter()
     progress("synthesis", llm_s=round(answered - retrieved, 2), token_savings_pct=savings, model=stats.get("model"),
@@ -542,7 +604,7 @@ def investigate(conn, project_code: str, complaint_text: str, reference_date: st
     report, changes = guard_report(draft, rows)
     report["promises_ledger"] = build_ledger(rows, reference_date)
     report, unmapped = resolve_aliases(report, ids)
-    # delivered = kept commitments only, read from the records: a 4B model wrote "delivered" for broken promises.
+    # delivered = kept commitments only, read from the records: a small model wrote "delivered" for broken promises.
     # Built after the alias check: stored text such as "fix error E500" is not a reference (its own ref is in the ledger).
     report["delivered"] = [f"{p['description']} (promised by {p['promised_by']}, due {p['due_date'] or 'no date'}) "
                            f"[{p['evidence_ref']}]" for p in report["promises_ledger"]
@@ -633,7 +695,7 @@ def ask(conn, project_code: str, question: str) -> dict:
     found = conn.execute("SELECT id FROM projects WHERE project_code = %s", (project_code,)).fetchone()
     if not found:
         raise ValueError(f"unknown project {project_code}")
-    reference_date, reference_at = reference_time(None)
+    reference_date, reference_at = reference_time(data_until(conn, found[0]).isoformat())  # the same day the pages use
     rows, search = retrieve(conn, project_code, found[0], question, reference_at,
                             tag_vocabulary(conn, found[0], reference_at))
     answer = answer_question(rows, question, reference_date)
@@ -685,7 +747,7 @@ def draft_reply(report: dict, complaint: str, client: str, team: list[str], prom
     lines = lambda items: "\n".join(f"- {x}" for x in map(told, items) if x) or "- none"
     facts = outside(f"CONCLUSION\n{told(root['summary'])}\n\nCAUSES\n{lines(root['contributing_factors'])}\n\n"
                     f"COMMUNICATION GAPS\n{lines(root['communication_gaps'])}\n\nWHAT HAPPENED\n"
-                    + lines(f"{s['occurred_at'][:10]}: {s['summary']}" for s in report["causal_timeline"]))
+                    + lines(f"{local_day(s['occurred_at'])}: {s['summary']}" for s in report["causal_timeline"]))
     user = f"COMPLAINT\n{complaint}\n\n{facts}"
     body = chat(DRAFT_PROMPT, user, Draft)
     day = lambda m: (int(m[2]), int(m[3])) if m[1] else (MONTHS.index((m[5] or m[6])[:3].lower()) + 1, int(m[4] or m[7]))

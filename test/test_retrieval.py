@@ -14,8 +14,8 @@ from db import ROOT, connect  # noqa: E402
 from embed import MODELS, PRIMARY, to_pg  # noqa: E402
 from llm import ModelError  # noqa: E402
 
-CUTOFF = "2030-01-10T23:59:59Z"
-LATE = "2030-03-01T23:59:59Z"
+CUTOFF = "2030-01-10T23:59:59+07:00"
+LATE = "2030-03-01T23:59:59+07:00"
 DIMS = MODELS[PRIMARY][1]
 VECTOR = to_pg([0.1] * DIMS)
 
@@ -41,9 +41,9 @@ def seed(conn):
             "resolution_event_id) VALUES (%s,%s,%s,%s,%s,%s,%s)",
             (uuid.uuid4(), project, events[name], name, due, status, events.get(proof)))
 
-    event("ancient", "2000-01-01T09:00:00Z", tags=["past_tag"])  # before today, for ask()
+    event("ancient", "2000-01-01T09:00:00Z", tags=["past_tag"])
     event("old", "2030-01-02T09:00:00Z", tags=["early_tag"])
-    event("on_the_line", "2030-01-10T23:59:59Z", "BLOCKER", parent="old")
+    event("on_the_line", "2030-01-10T23:59:59+07:00", "BLOCKER", parent="old")
     event("proof_early", "2030-01-05T09:00:00Z")
     event("proof_late", "2030-02-01T09:00:00Z", "BLOCKER", parent="on_the_line", tags=["late_tag"],
           raw="a very long later message " * 10_000)
@@ -107,13 +107,13 @@ def test_stats_respect_reference_date():
 
     def llm(system, user):
         seen["prompt"], seen["head"] = system + user, system + user.split("\nEVIDENCE\n")[0] + "\nEVIDENCE\n"
-        empty = investigator.RootCause(summary="s", contributing_factors=[], communication_gaps=[], citations=[])
-        return investigator.Report(root_cause=empty, causal_timeline=[], evidence_citations=[], issues=[],
-                                   next_actions=[], missing_information=[]), {}
+        empty = investigator.RootCause(main_cause="", summary="s", contributing_factors=[], communication_gaps=[], citations=[])
+        return investigator.Report(ruled_out=[], current_state=[], root_cause=empty, causal_timeline=[],
+                                   evidence_citations=[], issues=[], next_actions=[], missing_information=[]), {}
 
     fakes = {"embed": lambda texts, model, **options: [[0.1] * MODELS[model][1]], "call_llm": llm,
              "cached_vocabulary": lambda code, tags, model: seen.update(vocabulary=tags) or {},
-             "answer_question": lambda rows, question, day: {}}
+             "answer_question": lambda rows, question, day: seen.update(day=day) or {}}
     real = {name: getattr(investigator, name) for name in fakes}
     try:
         project, events = seed(conn)
@@ -128,13 +128,14 @@ def test_stats_respect_reference_date():
         assert result["filtered_events_count"] <= known
         assert seen["vocabulary"] == ["early_tag", "past_tag"], seen["vocabulary"]
         chars, = conn.execute("SELECT sum(length(raw_content) + 50) FROM events WHERE project_id = %s "
-                              "AND occurred_at <= '2030-01-10T23:59:59Z'", (project,)).fetchone()
+                              "AND occurred_at <= '2030-01-10T23:59:59+07:00'", (project,)).fetchone()
         assert result["report"]["meta"]["token_savings_pct"] == round(
             100 * (1 - len(seen["prompt"]) / (len(seen["head"]) + chars)), 1)
         assert sum(c["total"] for c in app.stored_report(conn, code)["channels"]) == known
 
-        investigator.ask(conn, code, "who?")  # as of today: the 2030 rows do not exist yet
-        assert seen["vocabulary"] == ["past_tag"], seen["vocabulary"]
+        investigator.ask(conn, code, "who?")  # as of the newest message, like the pages: never the machine clock
+        assert seen["day"] == "2030-02-02", seen["day"]
+        assert seen["vocabulary"] == ["early_tag", "late_tag", "past_tag"], seen["vocabulary"]
     finally:
         for name, value in real.items():
             setattr(investigator, name, value)

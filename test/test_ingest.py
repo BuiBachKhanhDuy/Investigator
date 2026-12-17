@@ -23,8 +23,8 @@ def test_prepare_and_helpers():
     assert sum("merged_message_ids" in e["source_raw"] for e in events) == 14
     assert not any("merged_message_ids" in r["source_raw"] for r in raw), "prepare() mutated its input"
     assert strip_quotes("New.\n\nOn Monday, A wrote:\n> I promise Friday") == "New."
-    assert due_date("2026-12-04", "2026-11-01T00:00:00Z").isoformat() == "2026-12-04T16:59:00+00:00"
-    assert due_date("2026-12-04T00:00:00Z", "2026-11-01T00:00:00Z").hour == 16
+    assert due_date("2026-12-04", "2026-11-01T00:00:00Z").isoformat() == "2026-12-04T23:59:00+07:00", "the end of the day in Vietnam"
+    assert due_date("2026-12-04T00:00:00Z", "2026-11-01T00:00:00Z").isoformat() == "2026-12-04T23:59:00+07:00"
     assert due_date("soon", "2026-11-01T00:00:00Z") is None
     assert due_date("2026-10-01", "2026-11-01T00:00:00Z") is None
 

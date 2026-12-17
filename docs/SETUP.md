@@ -39,6 +39,8 @@ Set these in `.env`, or as real environment variables on a host (those win over 
 | `EXTRACTOR_MODEL` | model that reads the raw messages | `gemini-3.5-flash-lite` |
 | `JUDGE_MODEL` | model that grades reports in the evaluation | `gemini-3.8-flash` |
 
+Times are stored with their time zone and always shown in Vietnam time (GMT+7), set by `LOCAL` in `db.py`, whatever zone the database or the host uses.
+
 The two embedding models (Cloudflare first, Gemini as standby) live in separate columns. Their vectors are never compared with each other.
 
 ## Rebuild the data from the raw messages
@@ -151,4 +153,4 @@ erDiagram
 | `schema.sql`, `dump_db.py`, `db.py`, `seed_v2.py` | database structure, backup and restore, loading the company directory |
 | `eval_ingestion.py`, `eval_investigation.py` | measure the AI steps against the answer key |
 | `investigator_test_data_v2/` | the made-up company history, its answer key and a validity checker |
-| `docs/EVALUATION.md`, `docs/eval_2026-12-15/` | measured results, causes and raw scores |
+| `docs/EVALUATION.md`, `docs/eval_2026-12-15/`, `docs/eval_2026-12-17/` | measured results, causes and raw scores |

@@ -1,17 +1,15 @@
 -- ============================================================================
--- THE INVESTIGATOR (v2.1) - Upgraded 5-Stage Hybrid Retrieval CTE
--- Nâng cấp từ bản v2.0 để xử lý trọn vẹn bộ test v2 (chuỗi nhân quả 8-10 cấp,
--- mốc thời gian tham số hóa, và bảng lời hứa đầy đủ cả KEPT/BROKEN/DELAYED/PENDING).
+-- THE INVESTIGATOR: picks the messages and promises the AI reads for one complaint.
 --
 -- Bind parameters:
 --   $1 :: UUID         -- target project_id
---   $2 :: VECTOR      -- embedding của complaint_text, cùng model với cột e.embedding (investigator.retrieve đổi cột)
---   $3 :: TEXT[]       -- danh sách domain tags trích xuất từ complaint_text
---   $4 :: TIMESTAMPTZ  -- reference_date (ví dụ '2026-12-10T23:59:59Z'; NULL -> NOW())
+--   $2 :: VECTOR       -- embedding of complaint_text, from the same model as e.embedding (investigator.retrieve swaps the column)
+--   $3 :: TEXT[]       -- topic tags extracted from complaint_text
+--   $4 :: TIMESTAMPTZ  -- reference_date (e.g. '2026-12-10T23:59:59+07:00'; NULL -> NOW())
 -- ============================================================================
 
 WITH RECURSIVE
--- STEP 1: Lọc nhiễu cứng & tính khoảng lặng (silence gap) trên dòng thời gian sạch
+-- STEP 1: drop unrelated messages, and measure the silence before each remaining one
 clean_timeline AS (
     SELECT
         e.id,
@@ -39,8 +37,8 @@ clean_timeline AS (
       AND e.occurred_at <= COALESCE($4::TIMESTAMPTZ, NOW())
 ),
 
--- STEP 2: Truy hồi lai, 2 slot độc lập (không dùng ngưỡng similarity)
--- Slot 2A: top-K theo cosine similarity
+-- STEP 2: hybrid search in two separate slots, with no similarity threshold
+-- Slot 2A: the closest messages by cosine similarity
 vector_hits AS (
     SELECT
         'EVIDENCE_MATCH'::TEXT AS finding_type,
@@ -61,7 +59,7 @@ vector_hits AS (
     LIMIT 15
 ),
 
--- Slot 2B: tag trùng hoặc event_type quan trọng, KHÔNG cạnh tranh chỗ với slot 2A
+-- Slot 2B: a shared tag or a critical event_type; does not compete with slot 2A for places
 keyword_critical_hits AS (
     SELECT
         'KEYWORD_CRITICAL_MATCH'::TEXT AS finding_type,
@@ -93,9 +91,9 @@ semantic_and_keyword_hits AS (
     SELECT * FROM keyword_critical_hits
 ),
 
--- STEP 3A: Truy ngược chuỗi nhân quả ĐỆ QUY (hỗ trợ độ sâu 8-10+ cấp, chống lặp vòng)
+-- STEP 3A: follow the chain of causes backwards, up to 10 steps, without looping
 causal_parents AS (
-    -- Anchor: cha trực tiếp của các sự kiện trúng ở Step 2
+    -- Anchor: the direct parents of the Step 2 hits
     SELECT
         ct.id,
         ct.occurred_at,
@@ -114,7 +112,7 @@ causal_parents AS (
 
     UNION ALL
 
-    -- Recursive step: leo tiếp lên sự kiện gốc đầu chuỗi (tối đa 10 cấp)
+    -- Recursive step: keep climbing towards the first event of the chain
     SELECT
         parent.id,
         parent.occurred_at,
@@ -153,7 +151,7 @@ distinct_causal_parents AS (
     ORDER BY id, hop_depth ASC
 ),
 
--- STEP 3B: Kéo thêm 1-hop Con trực tiếp của các sự kiện trúng ở Step 2
+-- STEP 3B: the direct children of the Step 2 hits
 causal_children AS (
     SELECT DISTINCT ON (ct.id)
         'CAUSAL_CHILD_EVENT'::TEXT AS finding_type,
@@ -175,7 +173,7 @@ causal_children AS (
     ORDER BY ct.id, ct.occurred_at ASC
 ),
 
--- STEP 4: Phát hiện khoảng lặng bất thường (>48h sau tin nhắn CLIENT hoặc >72h ngưng trệ)
+-- STEP 4: unusual silences (over 48h after a CLIENT message, or over 72h after anyone)
 silence_gaps_48h AS (
     SELECT
         'SILENCE_GAP_48H'::TEXT AS finding_type,
@@ -185,7 +183,7 @@ silence_gaps_48h AS (
         'SILENCE_ALERT'::VARCHAR(50) AS event_type,
         actor_name,
         actor_role,
-        ('Silent gap of ' || ROUND(gap_hours::NUMERIC, 1) || 'h since ' || TO_CHAR(prev_occurred_at, 'YYYY-MM-DD HH24:MI'))::TEXT AS metric_detail,
+        ('Silent gap of ' || ROUND(gap_hours::NUMERIC, 1) || 'h since ' || TO_CHAR(prev_occurred_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD HH24:MI'))::TEXT AS metric_detail,
         ('Unusual ' || ROUND(gap_hours::NUMERIC, 1) || 'h silence following: "' || prev_summary || '"')::TEXT AS summary,
         raw_content,
         parent_event_id,
@@ -195,7 +193,7 @@ silence_gaps_48h AS (
       AND (prev_actor_role = 'CLIENT' OR gap_hours > 72.0)
 ),
 
--- STEP 5: Lấy đầy đủ Commitments (Giữ/Vỡ/Trễ/Quá hạn) theo mốc reference_date tham số hóa
+-- STEP 5: every promise (kept, broken, delayed, pending, overdue) as it stood on the reference date
 commitments_as_of AS (
     SELECT
         c.id, c.project_id, c.source_event_id, c.promised_by, c.description, c.due_date,
@@ -227,7 +225,7 @@ project_commitments AS (
         a.full_name AS actor_name,
         a.role      AS actor_role,
         (
-            'Due: ' || COALESCE(TO_CHAR(c.due_date, 'YYYY-MM-DD'), 'N/A') ||
+            'Due: ' || COALESCE(TO_CHAR(c.due_date AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD'), 'N/A') ||
             CASE
                 WHEN c.status = 'PENDING' AND c.due_date < COALESCE($4::TIMESTAMPTZ, NOW())
                 THEN ' (OVERDUE vs ref date)'
@@ -274,7 +272,7 @@ follow_up_replies AS (
       AND ct.id NOT IN (SELECT event_id FROM found)
 )
 
--- FINAL OUTPUT: Hợp nhất ngữ cảnh theo trình tự thời gian để đưa vào Investigator Agent
+-- FINAL OUTPUT: everything found, in time order, for the investigator prompt
 SELECT * FROM (
     SELECT * FROM semantic_and_keyword_hits
     UNION ALL

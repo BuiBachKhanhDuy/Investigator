@@ -13,6 +13,7 @@
   body { margin:0; background:var(--ground); color:var(--ink); font:14px/1.5 "Segoe UI",system-ui,sans-serif; }
   header { display:flex; gap:16px; align-items:center; background:var(--ink); color:#fff; padding:8px 16px; }
   header h1 { font-size:15px; margin:0 auto 0 0; }
+  header span { font-size:12px; color:#c3cad8; }
   h2 { font-size:14px; margin:0 0 10px; }
   a { color:var(--pen); }
   button, select, input, textarea { font:inherit; color:inherit; }
@@ -21,8 +22,6 @@
   button:disabled { opacity:.5; cursor:default; }
   button.primary { background:var(--pen); border-color:var(--pen); color:#fff; font-weight:600; }
   :focus-visible { outline:2px solid var(--pen); outline-offset:2px; }
-  header :focus-visible { outline-color:#fff; }
-  header button { background:none; color:#fff; border-color:#8d99b5; }
   select, input, textarea { background:var(--sheet); border:1px solid var(--line); border-radius:4px; padding:5px 8px; }
   label { font-size:12px; color:var(--soft); display:flex; flex-direction:column; gap:3px; }
   textarea { width:100%; resize:vertical; min-height:56px; color:var(--ink); }
@@ -128,6 +127,7 @@
 <body>
 <header>
   <h1>Investigator: client escalation desk</h1>
+  <span>All times are Vietnam time (GMT+7)</span>
 </header>
 
 <div class="app">
@@ -186,7 +186,6 @@
   <section class="page" data-page="report" hidden><h1 tabindex="-1">Investigation report</h1><div id="b-report"></div></section>
   <section class="page" data-page="ask" hidden><h1 tabindex="-1">Ask Investigator</h1><div id="b-ask"></div></section>
   <section class="page" data-page="sources" hidden><h1 tabindex="-1">Data sources</h1><div id="b-sources"></div></section>
-  <section class="page" data-page="settings" hidden><h1 tabindex="-1">Settings</h1><div id="b-settings"></div></section>
   <section class="page" data-page="missing" hidden><h1 tabindex="-1">Not found</h1><div id="b-missing"></div></section>
 </main>
 </div>
@@ -208,9 +207,12 @@ function el(tag, props = {}, ...kids) {
   return node;
 }
 const percent = v => v === undefined || v === null ? "—" : `${Math.round(v * 10) / 10}%`;
-const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-const day = iso => iso ? dayFormat.format(new Date(iso.slice(0, 10))) : "—";
-const when = iso => iso ? `${day(iso)}, ${iso.slice(11, 16)}` : "—";
+// every date and time on screen is in this zone, whatever the browser's or the server's is
+const timeZone = "Asia/Ho_Chi_Minh";
+const dayFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone });
+const timeFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone });
+const day = iso => iso ? dayFormat.format(new Date(iso)) : "—";
+const when = iso => iso ? `${day(iso)}, ${timeFormat.format(new Date(iso))}` : "—";
 const words = code => code ? code[0] + code.slice(1).toLowerCase().replaceAll("_", " ") : "—";
 const state = { projects: [], reports: {}, code: null, data: null, page: "dashboard", running: false, load: 0,
   loaded: Promise.resolve(), cfilter: "All", bad: "" };
@@ -460,12 +462,17 @@ function renderAction(data) {
     const checks = el("div", { className: "checks", onchange: ready },
       ["Cause and what went wrong (report sections 1 and 5) match the messages",
         "Promises and deliveries (sections 3 and 4) are right",
-        "Open issues and their owners (section 6) are right",
+        "The current state, open issues and their owners (section 6) are right",
         v.pct === 100 ? "Next actions and open questions (section 7) are usable"
           : "Next actions (section 7) are usable, and I checked the citations that failed"]
         .map(text => el("label", {}, el("input", { type: "checkbox" }), text)));
     const summary = el("textarea", { maxLength: 4000, value: data.report.root_cause.summary });
-    const gaps = el("textarea", { maxLength: 4000, value: (data.report.root_cause.communication_gaps || []).join("\n") });
+    // what the server calls each list, its label, and the text now in the report; older reports lack the last two
+    const lists = [["gaps", "communication gaps", data.report.root_cause.communication_gaps], ["ruled_out", "what was ruled out", data.report.ruled_out],
+      ["current_state", "where it stands now", data.report.current_state]].filter(([, , lines]) => lines)
+      .map(([key, label, lines]) => [key, label, el("textarea", { maxLength: 4000, value: lines.join("\n") })]);
+    const issues = (data.report.issues || []).map(i => [i, el("select", {}, ["Open", "In Progress", "Unverified", "Resolved"]
+      .map(s => el("option", { value: s, selected: s === i.status }, s)))]);
     const named = (action, extra) => reviewer() ? act(action, { reviewer: reviewer(), ...extra })
       : showError("Type your name first.");
     ready();
@@ -480,8 +487,10 @@ function renderAction(data) {
       el("details", {}, el("summary", {}, "Something is wrong"),
         note("Wrong promise: correct it on the Findings page, then investigate again."),
         el("label", {}, "Correct the conclusion", summary),
-        el("label", {}, "Correct the communication gaps (one per line)", gaps),
-        button("Save correction", () => named("edit", { summary: summary.value, gaps: gaps.value.split("\n") })))];
+        lists.map(([, label, box]) => el("label", {}, `Correct ${label} (one per line)`, box)),
+        issues.map(([i, select]) => el("label", {}, `Issue: ${i.description}`, select)),
+        button("Save correction", () => named("edit", { summary: summary.value,
+          ...Object.fromEntries(lists.map(([key, , box]) => [key, box.value.split("\n")])), issues: issues.map(([, select]) => select.value) })))];
   } else if (step === 3) {
     const owner = el("select", { onchange: () => { assign.disabled = !owner.value; } }, el("option", { value: "" }, "Choose a person"),
       data.team.map(t => el("option", { value: t.name }, `${t.name} (${roles[t.role] || t.role})`)));
@@ -505,9 +514,9 @@ function renderAction(data) {
       el("div", { className: "row" }, button("Reopen", () => act("reopen")),
         data.status === "RESOLVED" ? button("Close case", () => act("close"), true) : null)];
   }
-  const done = { edit: "Conclusion corrected", approve: "Report approved", assign: "Assigned", resolve: "Resolved", close: "Closed", reopen: "Reopened" };
+  const done = { edit: "Report corrected", approve: "Report approved", assign: "Assigned", resolve: "Resolved", close: "Closed", reopen: "Reopened" };
   $("action").replaceChildren(...[...body, flow.history && el("ul", { className: "history" }, flow.history.map(h =>
-    el("li", {}, `${done[h.action]}${h.owner ? " to " + h.owner : ""}${h.by ? " by " + h.by : ""}, ${when(new Date(Date.parse(h.at) + 7 * 3600e3).toISOString())}`)))]
+    el("li", {}, `${done[h.action]}${h.owner ? " to " + h.owner : ""}${h.by ? " by " + h.by : ""}, ${when(h.at)}`)))]
     .filter(Boolean));
   $("action").hidden = false;
 }
@@ -646,7 +655,7 @@ const trustLine = d => {
   const v = verification(d.report);
   const edited = d.report.root_cause.edited_by;
   return el("p", { className: "trust" + (v.pct === 100 ? "" : " warn") },
-    edited ? `Conclusion corrected by ${edited}; the citation check covers the AI text only. ` : "", v.pct === 100
+    edited ? `Corrected by ${edited}; the citation check covers the AI text only. ` : "", v.pct === 100
     ? `✓ The AI cites ${v.mapped} messages and ${v.quotes} quotes, and all of them exist in the stored messages. ` +
       (v.replaced ? `${v.replaced} of the AI's ${v.written} quotes did not match and were replaced with the original text. ` : "") +
       "Still check that each source supports its sentence."
@@ -674,7 +683,7 @@ function overviewPage() {  // readable in seconds: anything longer belongs on th
         el("p", { className: "cause" }, el("strong", {}, "Why it happened: "), rich(firstSentence(cause.summary))),
         // the first sentence alone can read as the client's fault, so our own gaps always sit next to it
         (cause.communication_gaps || []).length ? [el("strong", {}, "Communication gaps"), bullets(cause.communication_gaps.slice(0, 2))] : null,
-        cause.edited_by ? note(`Conclusion corrected by ${cause.edited_by}.`) : null,
+        cause.edited_by ? note(`Corrected by ${cause.edited_by}.`) : null,
         link(`#/p/${code}/report`, "Full report and sources")] : noReport()),
       panel("Our overdue promises", late.every(c => c.checked_by) ? "rec" : "ex",
         late.length ? table(["Promise", "Promised by", "Due", "Status", "Source"], commitmentRows(late.slice(0, 5))) : note("None overdue."),
@@ -800,7 +809,8 @@ function findingsPage() {
         note("The AI read these from the messages. Open the source, then confirm or correct who promised, the status and the date. " +
           "Cancelled also covers \"not a promise\". For a missed promise, open its message and record it there."),
         box), panel("Issues", "ai", issueTable,
-        found.investigated ? note("Written by the AI from cited messages. Owners appear only when a message names them.") : null),
+        found.investigated ? note("Written by the AI from cited messages. Owners appear only when a message names them." +
+          (d?.workflow.edit?.issues ? ` Statuses set by ${d.workflow.edit.by}.` : "")) : null),
       d ? el("div", { className: "two" }, panel("Contributing factors", "ai", bullets(d.report.root_cause.contributing_factors)),
         panel("Communication gaps", "ai", bullets(d.report.root_cause.communication_gaps))) : null];
   });
@@ -858,8 +868,10 @@ function reportPage() {
           el("span", { className: "date" }, day(p.due_date)), pills(p), badge(alias(p))])) : note("None recorded.")),
       panel("4. What was delivered", d.gate.unchecked ? "ex" : "rec", "delivered" in r ? [bullets(r.delivered), note("Kept commitments only, read from the records.")] : old),
       panel("5. What went wrong", "ai", el("h2", {}, "Contributing factors"), bullets(r.root_cause.contributing_factors),
-        el("h2", {}, "Communication gaps"), bullets(r.root_cause.communication_gaps)),
-      panel("6. What remains unresolved", "ai", "issues" in r ? (issues.length ? table(["Issue", "Owner", "Status", "Source"], issues.map(i =>
+        el("h2", {}, "Communication gaps"), bullets(r.root_cause.communication_gaps),
+        el("h2", {}, "Ruled out, or done as agreed"), "ruled_out" in r ? bullets(r.ruled_out) : old),
+      panel("6. What remains unresolved", "ai", el("h2", {}, "Where it stands now"), "current_state" in r ? bullets(r.current_state) : old,
+        el("h2", {}, "Open issues"), "issues" in r ? (issues.length ? table(["Issue", "Owner", "Status", "Source"], issues.map(i =>
         [i.description, i.owner || el("span", { className: "muted" }, "Not shown in the evidence"), i.status,
           i.event_id ? viewButton(i.event_id) : "—"])) : note("None recorded.")) : old),
       panel("7. Next actions", "ai", "next_actions" in r ? [bullets(r.next_actions), note("Suggestions, not facts.")] : old,
@@ -905,22 +917,6 @@ function sourcesPage() {
           el("span", { className: "date" }, when(c.last_at))])),
       note("Messages are loaded from the project's exported emails, chats, tickets and meeting notes. There are no live connections to mail or chat systems.")];
   });
-}
-
-/* ---------- settings: hidden. To show it again, add a "settings" route in parseRoute, a TITLES entry, a nav item and a renderPage branch ---------- */
-async function settingsPage() {
-  const box = $("b-settings");
-  box.replaceChildren(note("Loading…"));
-  try {
-    const c = await api("/api/settings");
-    if (state.page !== "settings") return;
-    const listed = models => models.map((m, i) =>
-      el("div", {}, `${i + 1}. ${m.model} (${m.engine})${m.ready ? "" : " — not ready: no API key"}`));
-    box.replaceChildren(table(["Setting", "Value"], [["Report model, tried in order", listed(c.investigator_models)],
-      ["Embedding model, tried in order", listed(c.embedding_models)], ["Database", c.database],
-      ["Model job running", c.model_job_running ? "Yes" : "No"]]),
-      note("Read-only. All models are cloud services: the retrieved messages are sent to them."));
-  } catch (err) { box.replaceChildren(el("p", { className: "error" }, err.message)); }
 }
 
 /* ---------- live run ---------- */

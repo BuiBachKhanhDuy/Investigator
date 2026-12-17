@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="394" viewBox="0 0 900 394" font-family="Segoe UI, Helvetica, Arial, sans-serif">
-<rect width="900" height="394" fill="#ffffff"/>
-<text x="20" y="28" font-size="17" font-weight="700" fill="#172033">Measured on 15 December 2026, from zero, on made-up data</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="438" viewBox="0 0 900 438" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="900" height="438" fill="#ffffff"/>
+<text x="20" y="28" font-size="17" font-weight="700" fill="#172033">Measured on 15 December 2026, from zero, on made-up data; last bar 17 December</text>
 <text x="20" y="48" font-size="12" fill="#5b6475">Dark bar: fully correct. Light bar: partly correct. Green: strong. Amber: usable. Red: the weak point, which is why a person reviews every report.</text>
 <text x="20" y="81" font-size="13" fill="#172033">Promises found, with the right person and due day</text>
 <rect x="340" y="66" width="440" height="22" rx="3" fill="#eef1f6"/>
@@ -22,11 +22,16 @@
 <rect x="340" y="242" width="440" height="22" rx="3" fill="#eef1f6"/>
 <rect x="340" y="242" width="356.4" height="22" rx="3" fill="#b7791f"/>
 <text x="794" y="258" font-size="13" font-weight="600" fill="#172033">80 to 85%</text>
-<text x="20" y="301" font-size="13" fill="#172033">Expected facts fully stated in the report</text>
+<text x="20" y="301" font-size="13" fill="#172033">Expected facts fully stated, 15 December</text>
 <rect x="340" y="286" width="440" height="22" rx="3" fill="#eef1f6"/>
 <rect x="340" y="286" width="193.2" height="22" rx="3" fill="#c0392b"/>
 <rect x="533.2" y="286" width="105.2" height="22" fill="#f1b5ae"/>
 <text x="794" y="302" font-size="13" font-weight="600" fill="#172033">79 of 180 (44%)</text>
-<text x="20" y="350" font-size="12" fill="#5b6475">The weak bar also shows 24% partly stated (light) and 32% missing. Reply drafts and the corrected source count were added after this run and are not measured.</text>
-<text x="20" y="370" font-size="12" fill="#5b6475">Reading messages: 3 fresh runs plus the live data. Reports: 36 reports for 9 complaints, graded against a hidden answer key by AI judges. Details: docs/EVALUATION.md</text>
+<text x="20" y="345" font-size="13" fill="#172033">The same, after the 17 December fix</text>
+<rect x="340" y="330" width="440" height="22" rx="3" fill="#eef1f6"/>
+<rect x="340" y="330" width="264" height="22" rx="3" fill="#b7791f"/>
+<rect x="604" y="330" width="154" height="22" fill="#f0d9ae"/>
+<text x="794" y="346" font-size="13" font-weight="600" fill="#172033">24 of 40 (60%)</text>
+<text x="20" y="394" font-size="12" fill="#5b6475">Facts missing: 32% on 15 December, 5% after the fix (8 reports, on complaints seen while fixing it). Reply drafts are not measured.</text>
+<text x="20" y="414" font-size="12" fill="#5b6475">Reading messages: 3 fresh runs plus the live data. Reports: 36, then 8 after the fix, graded against a hidden answer key by AI judges. Details: docs/EVALUATION.md</text>
 </svg>

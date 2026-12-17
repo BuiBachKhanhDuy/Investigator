@@ -4,7 +4,7 @@
 --   createdb investigator
 --   psql -v ON_ERROR_STOP=1 -1 -d investigator -f schema.sql
 --   python seed_v2.py          projects, actors, handles and the gold events (put the DB_* values in .env first)
---   python ingest.py --reset   replace the gold events with blind-ingested ones 
+--   python ingest.py --reset   replace the gold events with blind-ingested ones
 --   python embed.py --all
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";

@@ -19,8 +19,8 @@
 |---|---|
 | **What it is** | A desk for the person who owns an escalation. It reads the emails, chat, tickets and meeting notes of one project and answers: what happened step by step, who promised what, where it went wrong. Then it helps reply to the client. |
 | **What makes it safe to use** | Facts come from records, the AI only tells the story. Every claim opens the original message. Code checks the sources, quotes and dates. A person approves before anything is handed off, and nothing is ever sent automatically. |
-| **What was tested** | 3 made-up projects, 448 messages in 4 channels (75% noise), 9 complaints, and a hidden answer key. Measured from zero on 15 December 2026. |
-| **How well it works** | 96% of report sentences are backed by the messages, 13 of 13 promises found with the right person and due day, median 6.7 seconds per report. **But** reports state only 44% of the facts an expert would (32% are missing), so a person always reviews. |
+| **What was tested** | 3 made-up projects, 448 messages in 4 channels (75% noise), 9 complaints, and a hidden answer key. Measured from zero on 15 December 2026; the report step again on 17 December, after a fix. |
+| **How well it works** | 98% of report sentences are backed by the messages, all 13 promises in the answer key found with the right person and due day, about 8 seconds per report. **The weak point** is what a report leaves out: before the fix 32% of the facts an expert would state were missing, after it 5%, with another 35% stated only in part. That second figure is from 8 reports, so a person always reviews. |
 | **How I would take it further** | Pilot on real escalations with a read-only copy of the data, add sign-in and an audit trail, then connect the live systems. See [From demo to production](#9-from-demo-to-production). |
 
 ## Contents
@@ -60,7 +60,7 @@ I started from the question a reviewer asks about every AI answer: *can I trust 
 
 | Principle | In practice |
 |---|---|
-| **Records for facts, AI for the story** | Dates, promises, who promised, overdue or not: read from the database, never written by the model |
+| **Records for facts, AI for the story** | Dates, promises, who promised, overdue or not: the report reads them from stored records and its writer cannot change them. The promise records start as an AI reading of the messages, so code checks them and a person confirms each one |
 | **Closed world** | The AI sees only the messages found for this complaint, as of a chosen date. Where they are silent it must write "no evidence shows", never "X did not do Y" |
 | **Every claim has a source** | Each sentence points to a message. A click opens the original. Code removes references that do not exist and replaces quotes that are not word for word |
 | **A person decides** | Promises are checked, the report is approved, an owner is chosen, the reply is edited. Nothing leaves the tool on its own |
@@ -74,8 +74,8 @@ I started from the question a reviewer asks about every AI answer: *can I trust 
 | Who did what, when | Report 2; Timeline filtered by person, source and date |
 | What was promised | Findings and commitments; Report 3 |
 | What was delivered | Report 4: kept promises only, read from records |
-| What went wrong | Report 5: causes and communication gaps |
-| What is still open | Report 6: unresolved issues; Overview |
+| What went wrong | Report 5: causes, communication gaps, and what was ruled out |
+| What is still open | Report 6: where each fix stands now, and the open issues |
 | What next | Suggested actions; Report 7 |
 
 **Scope choices.** Each was deliberate, and each is the first thing to change in a pilot.
@@ -104,7 +104,7 @@ flowchart TB
   end
   subgraph c3["Code and person: keep only what holds"]
     direction LR
-    G1["Guard: links point back in time,<br/>proof comes after the promise,<br/>unknown names stay unknown"] --> D[("Database and<br/>search index<br/>448 messages<br/>13 promises")] --> H(["Person checks<br/>each promise"])
+    G1["Guard: links point back in time,<br/>proof comes after the promise,<br/>unknown names stay unknown"] --> D[("Database and<br/>search index<br/>448 messages<br/>23 promises")] --> H(["Person checks<br/>each promise"])
   end
   c1 --> c2 --> c3
   classDef ai fill:#fff3d6,stroke:#b7791f,color:#1f2937
@@ -131,7 +131,7 @@ Real client threads are confidential and come with no answer key, so I cannot sa
 | One person, many names | A second chat handle, a work alias, a personal email used after leaving the company | 76 handles for 21 people |
 | People work office hours | Business hours only, no weekends. The leaver is silent after the last day except from a personal address | all 448 messages |
 | Causes are not one hop away | Chains of 3 to 8 linked messages across channels | per case |
-| Promises are in every state | Delayed, broken, pending and overdue, and "pending but not due yet" controls | 13 promises |
+| Promises are in every state | Delayed, broken, pending and overdue, and "pending but not due yet" controls | 13 promises in the answer key |
 | The vendor is not in the room | In the outage case the provider is never an actor. Its words appear only as relayed by staff | INV-002 |
 
 ### 3.2 Three cases, each with a trap
@@ -166,7 +166,7 @@ This is called *blind ingestion*: the AI labels the raw messages without any hin
 | 4 | Remove quoted replies | Code | Quoted older text is stripped, so an old sentence is not read as new | |
 | 5 | Label | AI, pass 1 | Per channel, in batches of 25, with earlier messages as context: type (promise, blocker, scope change, decision, status, complaint, chatter), noise flag, tags, one-line summary, due date, likely cause | 0 important messages dropped as noise in 4 runs |
 | 6 | Link cause to effect | AI, pass 2 | One call per project links messages across channels, for example an email request and the ticket that answers it | Code keeps only links that point back in time. "Likely cause" is shown only when both passes agree |
-| 7 | List the promises | AI, then code | One call per project: who promised whom what, by when, status, and the message that proves the outcome | Proof must come after the promise. An unproven status falls back to pending. Unknown names stay unknown |
+| 7 | List the promises | AI, then code | One call per project: who promised whom what, by when, status, and the message that proves the outcome | Proof must come after the promise. An unproven status falls back to pending. Unknown names stay unknown. The app holds 23 promises: the 13 in the answer key and 10 smaller ones the key does not list |
 | 8 | Index for search | AI embeddings | Each message becomes a vector (`bge-m3`, with Gemini as standby) | The two vector spaces are never mixed |
 | 9 | Check the promises | **Person** | On the Findings page, confirm or correct who, status and date | A report cannot be approved until its promises are checked |
 
@@ -212,17 +212,17 @@ Result: about 36 of 149 messages go to the AI, which shortens the prompt by abou
 
 ### 4.2 Writing and verifying
 
-One AI call writes the root cause, the cause timeline, communication gaps, open issues and suggested actions. It must answer every question the complaint asks, including "the evidence does not show this". If Gemini fails, the call moves to a Groq model.
+One AI call first lists what was ruled out and where each fix stands now, then writes the root cause, the cause timeline, communication gaps, open issues and suggested actions. It must answer every question the complaint asks, including "the evidence does not show this". If Gemini fails, the call moves to a Groq model.
 Code then checks the result before it is saved. If anything cannot be mapped to a real message, **nothing is saved**.
 
 ![A report opened on its source: the claim "all green" in the report, and the original email from 1 December in the side panel](docs/img/report-source.png)
 
-*Every reference such as E29 opens the original message, with the AI's "possible cause" link marked as a suggestion to check.*
+*Every reference such as E29 opens the original message, with the AI's "possible cause" link marked as a suggestion to check. The screenshots are from 15 December; reports written since the 17 December fix also show what was ruled out and where things stand now.*
 
 ### 4.3 Human gates
 
 1. **Check the promises** on the Findings page: confirm or correct who, status and date. Changing a promise afterwards marks the report stale.
-2. **Approve or correct.** The reviewer types their name, confirms four statements, or edits the conclusion. A list shows the messages the AI *read but did not cite*, so omissions are visible.
+2. **Approve or correct.** The reviewer types their name, confirms four statements, or corrects the conclusion, the lists (communication gaps, what was ruled out, where it stands now) and the status of each issue. A list shows the messages the AI *read but did not cite*, so omissions are visible.
 3. **Pick an owner.** Nothing is preselected. The app suggests actions, not people.
 4. **Draft the reply.** Available only after approval, and only while the promises are unchanged.
 
@@ -256,14 +256,14 @@ The draft is a starting point for a person. Code, not the model, enforces these 
 | 4 | **Report**, then press a blue reference such as **E29** | The original email opens in a side panel. Each section says whether it is read from records or written by the AI |
 | 5 | **Evidence** | *Read by the AI but not cited*: what the AI saw and left out. Check it before you trust the conclusion |
 | 6 | **Findings & commitments** | The promise ledger, with who checked each promise and when. Correct one to see the report go stale |
-| 7 | **Investigate & hand off** | Approve (type a name, tick four boxes), choose an owner, then **Draft client reply**. *Finora is already approved and handed off at the time of writing; PayNova and Northstar are ready to approve* |
+| 7 | **Investigate & hand off** | Approve (type a name, tick four boxes), choose an owner, then **Draft client reply**. *The stage you see depends on the last visitor, because the data is shared: an approved case has **Reopen the check** under "Found a mistake?"* |
 | 8 | **Ask Investigator** | A free-form question about one project, answered from its messages with quotes |
 
 ### Things worth trying
 
 | Try | What it shows |
 |---|---|
-| In PayNova, ask *"Was it our code that caused the 503 errors?"* | A direct answer with three quotes: the team's own test with the provider's sample request ruled the code out |
+| In PayNova, ask *"Was it our code that caused the 503 errors?"* | A direct answer with word-for-word quotes: the team's own test with the provider's sample request ruled the code out |
 | In Finora, ask *"What is the contract value of this project?"* | "The evidence does not show this": it refuses to invent |
 | On **Investigate & hand off**, change *Example wording* and press **Investigate** | The same facts come back for a differently worded complaint (about 10 to 20 seconds) |
 | Set **Investigate as of** to an early December date | The report knows only what had happened by then, and a complaint that speaks of later dates is withheld from the AI |
@@ -271,7 +271,7 @@ The draft is a starting point for a person. Code, not the model, enforces these 
 
 ![Ask Investigator answering whether the team's code caused the errors, with three verbatim quotes as sources](docs/img/ask.png)
 
-**Good to know.** *Investigate*, *Ask* and *Draft client reply* call AI services on free quotas. If you see "The AI could not give a usable answer. Try again in a minute", wait a little. One AI job runs at a time. The first page load can take up to a minute while the free host wakes up.
+**Good to know.** *Investigate*, *Ask* and *Draft client reply* call AI services on free quotas. If you see "The AI could not give a usable answer. Try again in a minute", wait a little. One AI job runs at a time. The first page load can take up to a minute while the free host wakes up. All times are Vietnam time (GMT+7).
 
 ## 6. How it was measured, and the results
 
@@ -280,11 +280,14 @@ The draft is a starting point for a person. Code, not the model, enforces these 
 - **Hidden answer key.** The key lists the true causes, 5 expected facts per case, the conclusions that must not be drawn, the key messages, and the required messages for search.
 - **From zero, three times.** New databases and no cached answers. The raw messages were read, linked and indexed three separate times, then 9 complaints were investigated on each, giving 27 reports. Nine more were written from the live demo's data, and nine by the backup writer: **45 reports in total**, of which 36 are from the main writer.
 - **AI judges.** `gemini-3.5-flash` graded all 45 reports (is each expected fact stated, is each sentence backed by the messages, was a forbidden conclusion drawn). A second judge, `gemini-3.8-flash`, graded 21 of them as a check: the two agree on 95 of 105 facts and 364 of 376 sentences.
+- **Measured again after the fix.** On 17 December the report step was changed (6.3) and scored by the first judge on the live demo's data: 8 of the 9 complaints, because the free AI quota ran out before the ninth.
 - **Recounted.** A separate script recomputed the counts from the databases and the key.
 
-![Scorecard: promises, sources and search score above 90%; message type 80 to 85%; expected facts fully stated only 44%](docs/img/scorecard.svg)
+![Scorecard: promises, sources and search score above 90%; message type 80 to 85%; expected facts fully stated 44%, and 60% after the 17 December fix](docs/img/scorecard.svg)
 
 ### 6.2 Results
+
+All rows are from 15 December.
 
 | Stage | What was checked | Result |
 |---|---|---|
@@ -304,25 +307,38 @@ The draft is a starting point for a person. Code, not the model, enforces these 
 | | Time per report | median 6.7 s, longest 18.7 s |
 | | Size per report | about 5,300 tokens in, 1,900 out |
 
-### 6.3 What the numbers say
+### 6.3 What the numbers say, and what was fixed
 
 - **What the report says can be trusted.** Citations are valid by construction, and 96% of sentences are backed by the messages.
-- **What it leaves out is the weak point.** Of 58 missing facts, 43 had the deciding message *in the prompt*, so the gap is mostly in the writing, not the search. The writer is told to follow the chain of causes, so it drops what was ruled out and where things stand now. That is the next fix.
-- **The outage case is the weakest** (12 of 60 facts fully stated): reports skip the test that ruled out our code, and the client's approval of the screen copy.
-- **A person is still needed.** 3 of 36 reports reached a conclusion the evidence does not allow, for example a late summary blamed on the outage.
+- **What it left out was the weak point.** Of 58 missing facts, 43 had the deciding message *in the prompt*, so the gap was in the writing, not the search. The writer followed the chain of causes and dropped what was ruled out and where things stand now.
+- **The fix (17 December).** The writer now has to list those two things before it names a cause, and code puts the date of the source message on each entry. On the same data:
+
+| | Before (9 reports) | After (8 reports) |
+|---|---|---|
+| Expected facts fully stated | 18 of 45 (40%) | **24 of 40 (60%)** |
+| Partly stated | 12 (27%) | 14 (35%) |
+| Missing | 15 (33%) | **2 (5%)** |
+| Sentences fully backed by the messages | 151 of 157 (96%) | 194 of 197 (98%) |
+| Forbidden conclusions | 1 of 27 | 0 of 24 |
+| Key messages cited | 42 of 69 (61%) | 44 of 63 (70%) |
+| Time per report, median | 6.0 s | 8.0 s |
+
+- **The fix was written while looking at these same complaints**, so expect a smaller gain on new ones.
+- **A person is still needed.** A third of the facts are stated only in part, often without a detail such as the exact hour. On 15 December 3 of 36 reports reached a conclusion the evidence does not allow.
 
 ### 6.4 Known defects
 
 | Defect | Effect |
 |---|---|
-| A timeline step can show the wrong promise record when one message holds two promises | States something false in 3 of 12 Finora reports. The ledger in the same report is right |
+| A timeline step can show the wrong promise record when one message holds two promises | States something false in 3 of 12 Finora reports, and still in 1 of 2 after the fix. The ledger in the same report is right |
 | The complaint's wording is repeated as fact ("month-end close failed", though it was done by hand) | An unsupported sentence |
+| The conclusion does not always carry its source numbers | 2 of 8 reports after the fix. The lists and the timeline under it do |
 | One provider notice is never found, because the cause link to it was never made | The search misses 1 of 102 required messages |
 | One noise message is always labelled important | It reaches every Finora report. No report was seen to blame it |
 
 ### 6.5 What this does not show
 
-- **Added after the measurement, and not scored by the judges:** the corrected source count, the suggested actions, and the client reply draft. The drafts were checked by tests and by reading about 15 of them during development.
+- **Added after the measurement, and not scored by the judges:** the corrected source count, the suggested actions, corrections made by a person, and the client reply draft. The drafts were checked by tests and by reading about 15 of them during development.
 - **The data is small, synthetic and was used during development**, so expect lower scores on real projects.
 - **Both judges are Gemini models**, like the main writer, so they may share its blind spots. No person has checked the verdicts, and differences of 3 facts or fewer between sets of 9 reports are noise.
 - Full method, causes and limits: [docs/EVALUATION.md](docs/EVALUATION.md).
@@ -334,11 +350,12 @@ The rules that decide what the user sees. Each has a test.
 | Rule | Why | Where |
 |---|---|---|
 | A promise is **overdue** when it is not kept or cancelled and its due date is before the "as of" date. No due date means never overdue | One definition for the report and every page | `is_overdue` in [investigator.py](investigator.py) |
-| "As of" is the **date of the newest message**, not today's date | Demo data is frozen; the machine clock would make more promises overdue every day | `data_until` in [app.py](app.py) |
+| "As of" is the **date of the newest message**, not today's date | Demo data is frozen; the machine clock would make more promises overdue every day | `data_until` in [investigator.py](investigator.py) |
+| Every date and time is **Vietnam time (GMT+7)**, whatever the database or the visitor's computer uses | "Due 4 December" must end at the same moment on every page and in the report | `LOCAL` in [db.py](db.py) |
 | **Completed** needs a message that proves it; otherwise the status is *Unverified* | A deadline passing, or a model's say-so, is not proof | `brief_status` in [app.py](app.py) |
 | The client's own promises are labelled and not counted as our delivery | "Sarah will check with the auditors" is not our missed deadline | `build_ledger` in [investigator.py](investigator.py) |
 | The ledger and the "delivered" list are **built from records** | An early test model listed broken promises as delivered | `investigate` in [investigator.py](investigator.py) |
-| Unknown references are removed, inexact quotes replaced by the real sentence, dates taken from the database | The model cannot invent a source or a date | `guard_report` in [investigator.py](investigator.py) |
+| Unknown references are removed, inexact quotes replaced by the real sentence, event dates taken from the database | The model cannot invent a source or a date | `guard_report` in [investigator.py](investigator.py) |
 | An issue owner must be **named in the cited text**; an issue can never be marked Resolved by the AI | Sending a message does not make someone the owner | `guard_report` in [investigator.py](investigator.py) |
 | A complaint that speaks in the past tense of dates **after** the "as of" date is withheld from the model | A small model repeats such a complaint as fact | `written_later` in [investigator.py](investigator.py) |
 | "Messages the AI cites" counts messages the **AI's own text** cites, once each | Code adds the promise ledger's references; they say nothing about what the AI used | `ai_cited` in [app.py](app.py) |
@@ -351,7 +368,7 @@ The rules that decide what the user sees. Each has a test.
 
 | The pain in the brief | What the tool does | Where |
 |---|---|---|
-| "The answer takes days" | One search and one report per complaint: median 6.7 seconds to draft, plus the person's check | Investigate |
+| "The answer takes days" | One search and one report per complaint: about 8 seconds to draft, plus the person's check | Investigate |
 | "Who did what, when" | A timeline of the messages that matter, filterable by person, source and date, each opening the original | Timeline, Report 2 |
 | "What was promised" | A ledger from records, with status, proof message, and who checked it | Findings |
 | "What went wrong" | Causes and communication gaps, each cited, with the omissions listed | Report 5, Evidence |
@@ -363,7 +380,7 @@ The rules that decide what the user sees. Each has a test.
 
 | Statement | Status |
 |---|---|
-| A report is drafted in seconds | **Measured**: median 6.7 s per report on the sample, not counting the person's check |
+| A report is drafted in seconds | **Measured**: median 6.7 s per report on 15 December and 8.0 s after the fix, on the sample, not counting the person's check |
 | The AI reads a quarter of the messages | **Measured on the sample**: about 36 of 149. The sample is 75% noise by design; the real share is unknown |
 | It saves days per escalation | **Not measured.** It depends on how long collecting takes today. *Hours saved per month = escalations per month × (hours to answer today − minutes to review)* |
 
@@ -389,7 +406,7 @@ The app stores when each report was created and approved, so the review time can
 | Client data leaves the company | The demo uses made-up data only | Vendor terms with no training and no retention, regional hosting, redaction, or a self-hosted model |
 | A model changes or goes down | Fallback chain and one retry policy | Pinned versions and the golden set as a gate |
 | A person is blamed unfairly | The prompt forbids statements of fault; drafts remove names | A policy on who may see internal reports |
-| Cost grows | About 5,300 tokens in and 1,900 out per report | A budget alert per team, a smaller model for Ask |
+| Cost grows | About 5,800 tokens in and 2,300 out per report | A budget alert per team, a smaller model for Ask |
 | Search gets slow | Exact scan of one project, fine at this size | A vector index and per-project partitions at tens of thousands of messages |
 
 **How I would know it works.** Time from complaint to approved report; how often reviewers edit the conclusion or correct a promise; how many unsupported claims reviewers find; how many "read but not cited" messages reviewers promote into the conclusion; repeat escalations per project; time to reply to the client. Most of these are already stored.
