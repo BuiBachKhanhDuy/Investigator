@@ -45,7 +45,7 @@ The two embedding models (Cloudflare first, Gemini as standby) live in separate 
 
 ## Rebuild the data from the raw messages
 
-This is the full pipeline from the README, Part A. It spends API quota.
+This is Part A of [HOW_IT_WORKS.md](HOW_IT_WORKS.md). It spends API quota.
 
 ```
 psql -v ON_ERROR_STOP=1 -1 -d investigator -f schema.sql   # empty database
@@ -84,7 +84,7 @@ The live demo runs this way, on free tiers.
    *Restart* runs the build that is already there and does not pick up new code.
 
 There is **no login**: anyone with the link can read the data, run the AI and change case records, and the reviewer name is self-declared.
-Use it with made-up data only. See the production section of the README for what changes before real data is used.
+Use it with made-up data only. See [PRODUCTION.md](PRODUCTION.md) for what changes before real data is used.
 
 ## Tests
 
@@ -141,7 +141,7 @@ erDiagram
 ```
 
 - A report is one row in `escalations`. Its `investigation_report` holds the AI text, the promise ledger, the citations, and under `workflow` every human step with who and when (approve, edit, assign, resolve, close, reopen).
-- There is no vector index on purpose: search is an exact scan of one project's messages, which is fast at this size. See the production section of the README for when that changes.
+- There is no vector index on purpose: search is an exact scan of one project's messages, which is fast at this size. See [PRODUCTION.md](PRODUCTION.md) for when that changes.
 
 ## Files
 

@@ -133,6 +133,7 @@ By case, facts fully stated: INV-001 36 of 60, INV-003 31 of 60, **INV-002 12 of
 - **The counts were recomputed** from the databases and the answer key by a separate script. Two differences came up, both explained. One was a pattern-matching slip in that script. The other is run 2's promise status: the AI split one promise into two rows with different statuses. The stricter count, 11, is reported. The report ledger score accepts either row, so it is slightly generous there.
 - **The data is small, synthetic and was used during development.** Expect lower scores on real projects.
 - **Differences of 3 facts or fewer between sets of 9 reports are noise:** the three runs scored 22, 20 and 19. The data cannot show that either writer is better at covering facts. The backup is clearly worse at exact quotes.
+- **Not scored by the judges:** the suggested actions, corrections made by a person, the reply draft, and the 10 promises the answer key does not list. The drafts were checked by tests and by reading about 15 of them.
 
 ## Limits met while measuring
 
@@ -152,6 +153,16 @@ Items 2 and 4 have not been done yet.
 ## Live demo state (15 December 2026, after the measurements)
 
 The 23 saved reports on the live database were replaced by 3 new ones, one per project, written by `gemini-3.5-flash-lite` with the current code. The 4 earlier reports a person had approved went with them, so the new reports need approving again. The 448 messages and the 23 checked promises were not touched. These 3 reports were read by hand, but they were not scored by the judges, so the tables above do not cover them. `db_dump.json.gz` was rewritten to match.
+
+## Live demo state (17 December 2026)
+
+The three live reports were written again with the 17 December code, all by `gemini-3.5-flash-lite`, and read against the original messages by the AI assistant that ran this evaluation. The judges did not score them.
+
+- **The main writer needed 5 drafts for 3 usable reports.** Two listed a solved side issue as a cause: the bank-file question in INV-001 (solved on 17 November) and the API rate limit in INV-003 (raised by 18 November). The answer key forbids both. The 0 of 24 in the update above is therefore too kind.
+- **Gemini was often overloaded (HTTP 503),** so backup models wrote 5 more drafts. They were not kept. One INV-003 draft did not answer whether the material had been deleted.
+- **One promise was corrected by a person.** "Send a status update every Tuesday" (INV-001) was recorded as kept, and its only proof was the "all green" email of 1 December. It is now pending. The answer key does not list this promise, so no score shows the error.
+
+`db_dump.json.gz` holds these three reports, not yet approved. The screenshots were taken on a local copy of the same data.
 
 ## Files and how to repeat it
 
